@@ -226,6 +226,9 @@ func TestStorageExhaustion(t *testing.T) {
 	for _, fw := range fakeyk.Firmwares() {
 		t.Run(fw.String(), func(t *testing.T) {
 			yk := fakeTarget(t, fw, 12345678, fakeyk.PCSCProfileMacOS).open(t)
+			// The device attestation object counts with its whole container,
+			// including the 71 and FE tags that 5.7.4 FIPS stores after the
+			// certificate (G.capacity).
 			_, attestation := readDeviceAttestCert(t, yk)
 			remaining := capacity - objectStorageSize(len(attestation))
 

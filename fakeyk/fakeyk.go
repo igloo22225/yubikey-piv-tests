@@ -144,7 +144,7 @@ type Firmware struct {
 	maxCommand int
 	// storage is the total shared data-object storage in bytes. Each stored
 	// object consumes 7 bytes of overhead beyond its GET DATA response; the
-	// attestation certificate counts toward this limit.
+	// device attestation certificate object (5FFF01) counts toward this limit.
 	storage int
 	// fragileObject is the size threshold (in bytes) for the [ErrCrashed] bug:
 	// modifying or deleting an object crashes if a newer object exceeds this
@@ -153,8 +153,8 @@ type Firmware struct {
 	// longPIN requires new PINs and PUKs to be 8 characters.
 	longPIN bool
 	// pinComplexity reports whether new PINs and PUKs equal to the default
-	// PUK or consisting of a single repeated byte are rejected with SW 6985
-	// (READ CONFIG tag 16).
+	// PIN or PUK or consisting of a single repeated byte are rejected with SW
+	// 6985 (READ CONFIG tag 16).
 	pinComplexity bool
 	// functionNotSupported returns SW 6A81 instead of 6D00 when GET METADATA
 	// is unsupported.
@@ -175,7 +175,7 @@ type Firmware struct {
 	// firmware returns SW 6D00.
 	moveDelete feature
 	// setPINRetries describes SET PIN RETRIES (INS FA); unsupported firmware
-	// returns SW 6D00.
+	// returns SW 6D00, and denying firmware SW 6985.
 	setPINRetries feature
 	// oneWayMgmtAuth describes completing one-way management key
 	// authentication: after 7C{81 00} returns a challenge, 7C{82 <challenge
@@ -197,6 +197,17 @@ type Firmware struct {
 	// attestation certificate, which slot attestation certificates copy,
 	// defaulting to 2016-03-14 and 2052-04-17.
 	attestNotBefore, attestNotAfter time.Time
+	// attestContainerFull reports whether the device attestation certificate
+	// object (5FFF01) is the full PIV certificate container 70{cert} 71{00}
+	// FE{}, with uncompressed certificate info and an empty error detection
+	// code, rather than only 70{cert}. Hardware 5.7.4 FIPS returns the full
+	// container, and its 5 extra bytes count toward storage.
+	attestContainerFull bool
+	// attestOmitSigAlgNull reports whether a device attestation certificate
+	// signed with sha256WithRSAEncryption omits the ASN.1 NULL parameters of
+	// both its signature algorithm identifiers, which crypto/x509 always
+	// emits. Hardware 5.7.4 FIPS omits them, giving a 775-byte certificate.
+	attestOmitSigAlgNull bool
 
 	// readConfig describes the management application's device information
 	// (READ CONFIG), or nil if unmodeled.
@@ -217,6 +228,10 @@ const (
 	// algorithm, or application; the status word depends on the command (see
 	// the Firmware field).
 	featureUnsupported
+	// featureDenied means real hardware recognizes the command but refuses it
+	// with SW 6985 (conditions of use not satisfied) even when every measured
+	// precondition holds.
+	featureDenied
 	// featureSupported means real hardware performs the operation.
 	featureSupported
 )
@@ -297,10 +312,14 @@ var (
 	// disabled. Its identity, READ CONFIG, attestation certificate, storage,
 	// algorithms, applications, APDU framing, one-way management key
 	// authentication, and the IMPORT KEY, MOVE KEY, DELETE KEY, and SET PIN
-	// RETRIES commands follow hardware measurements (redacted in
-	// testdata/hardware/5.7.4.json). The PIN session rules (logout,
-	// wrongPINForgets, selectForgets, and commandsAgePIN) were not measured
-	// on this device and are inherited from [Firmware571].
+	// RETRIES commands follow hardware measurements. The redacted report
+	// testdata/hardware/5.7.4.json reproduces their status words, response
+	// lengths, and derived facts; values it records only by length or omits
+	// were observed in private unredacted captures: the attestation
+	// certificate's common names and validity dates, and the READ CONFIG part
+	// number (tag 13). The PIN session rules (logout, wrongPINForgets,
+	// selectForgets, and commandsAgePIN) were not measured on this device and
+	// are inherited from [Firmware571].
 	Firmware574 = &Firmware{
 		version:              [3]byte{5, 7, 4},
 		formFactor:           0x03,
@@ -343,15 +362,35 @@ var (
 			partNumber:   "78CLUFX5000P",
 		},
 	}
-	// Firmware574FIPS models a YubiKey 5C Nano FIPS with OTP disabled.
+	// Firmware574FIPS models a YubiKey 5C Nano FIPS with OTP and OATH
+	// disabled. Its identity, READ CONFIG, attestation certificate, storage,
+	// algorithms, applications, APDU framing, one-way management key
+	// authentication, refusal to restore the factory PIN and PUK, the IMPORT
+	// KEY, MOVE KEY, DELETE KEY, and SET PIN RETRIES commands, and the
+	// GENERATE half of fipsApprovedGate follow hardware measurements. The
+	// redacted report testdata/hardware/5.7.4-fips.json reproduces their
+	// status words, response lengths, and derived facts; values it records
+	// only by length or omits were observed in private unredacted captures:
+	// the attestation certificate's common names, validity dates, FIPS
+	// extension value (fipsOID), and RSA signature algorithm parameters
+	// (attestOmitSigAlgNull), and the READ CONFIG part number (tag 13) and
+	// PIN complexity flag (tag 16). The PIN session rules (logout,
+	// wrongPINForgets, selectForgets, and commandsAgePIN) were not measured
+	// on this device and are inherited from [Firmware571]. Neither the GET
+	// DATA half of fipsApprovedGate nor the PIN and PUK length and
+	// repeated-byte rules (longPIN and pinComplexity) were probed.
 	Firmware574FIPS = &Firmware{
 		version:              [3]byte{5, 7, 4},
 		fips:                 true,
 		fipsOID:              []byte{0x02, 0x01, 0x08},
 		formFactor:           0x84,
 		attestationCA:        true,
+		hsmauth:              featureSupported,
+		oath:                 featureUnsupported,
+		fido:                 featureUnsupported,
 		chunk:                256,
 		moreZero:             true,
+		framing:              featureSupported,
 		serialInPIV:          true,
 		metadata:             true,
 		aesManagementKey:     true,
@@ -364,6 +403,27 @@ var (
 		storage:              51193,
 		longPIN:              true,
 		pinComplexity:        true,
+		rsa1024:              featureUnsupported,
+		rsa2048:              featureSupported,
+		rsa3072:              featureSupported,
+		rsa4096:              featureSupported,
+		mlkem:                featureUnsupported,
+		ecdh:                 featureSupported,
+		importKey:            featureSupported,
+		moveDelete:           featureSupported,
+		setPINRetries:        featureDenied,
+		oneWayMgmtAuth:       featureSupported,
+		attestIssuer:         "Yubico PIV Attestation B 1",
+		attestNotBefore:      time.Date(2024, 12, 1, 0, 0, 0, 0, time.UTC),
+		attestNotAfter:       time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
+		attestContainerFull:  true,
+		attestOmitSigAlgNull: true,
+		readConfig: &readConfigProfile{
+			usbSupported: 0x033d,
+			usbEnabled:   0x031c,
+			partNumber:   "78CLUFX5000P",
+			fipsCapable:  0x001f,
+		},
 	}
 )
 

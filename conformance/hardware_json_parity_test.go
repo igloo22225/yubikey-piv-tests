@@ -49,12 +49,20 @@ var residentSlots = []byte{
 	0x8c, 0x8d, 0x8e, 0x8f, 0x90, 0x91, 0x92, 0x93, 0x94, 0x95,
 }
 
+// parityIdleLifecycle is why no parity check compares probe H.idle_lifecycle.
+const parityIdleLifecycle = "measures the OS PC/SC stack, not the firmware: on Linux pcsc-lite, PIN verification " +
+	"survived reconnecting 0s and 5s after closing, but not 2s, 8s, or 11s; fakeyk approximates the stack " +
+	"with one idle window rather than hard-coding a non-monotonic 2s rule as firmware behavior"
+
 // TestHardwareReportParity replays the probes of redacted hardware reports
 // (testdata/hardware, collected by cmd/piv-collect) on new fake cards of the
-// matching firmware profile and PC/SC stack. It checks the status word and
-// data length of every response, and the facts derived from them, against the
-// hardware, and that every probe of the report is compared or explicitly
-// excluded.
+// matching firmware profile and PC/SC stack. It checks selected observations
+// (status words and data lengths of response APDUs) and derived facts against
+// the hardware, and that every probe of the report is compared or explicitly
+// excluded. That accounts for probes, but does not replay every transcript
+// exhaustively: G.single_object_boundary checks the boundary sizes rather
+// than every intermediate step of the size search, and
+// G.resident_rsa_capacity generates one RSA-4096 key instead of 24.
 func TestHardwareReportParity(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -66,9 +74,10 @@ func TestHardwareReportParity(t *testing.T) {
 	}{
 		{"5.7.4", fakeyk.Firmware574, "../testdata/hardware/5.7.4.json", map[string]string{
 			"C.fips_factory_credentials": "skipped on non-FIPS keys: it tests the factory-credential gate of FIPS firmware",
-			"H.idle_lifecycle": "measures the OS PC/SC stack, not the firmware: on Linux pcsc-lite, PIN verification " +
-				"survived reconnecting 0s and 5s after closing, but not 2s, 8s, or 11s; fakeyk approximates the stack " +
-				"with one idle window rather than hard-coding a non-monotonic 2s rule as firmware behavior",
+			"H.idle_lifecycle":           parityIdleLifecycle,
+		}},
+		{"5.7.4 FIPS", fakeyk.Firmware574FIPS, "../testdata/hardware/5.7.4-fips.json", map[string]string{
+			"H.idle_lifecycle": parityIdleLifecycle,
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -102,6 +111,7 @@ var parityChecks = []struct {
 }{
 	// A, B, and I: identity, objects, metadata, and APDU framing.
 	{"Transcripts", parityTranscripts},
+	{"Discovery", parityDiscovery},
 	{"Version", parityVersion},
 	{"ReadConfig", parityReadConfig},
 	{"AttestationCertificate", parityAttestationCertificate},
@@ -110,6 +120,7 @@ var parityChecks = []struct {
 	// C and D: credentials and management keys.
 	{"PINRecovery", parityPINRecovery},
 	{"SetPINRetries", paritySetPINRetries},
+	{"FIPSFactoryCredentials", parityFIPSFactoryCredentials},
 	{"ManagementKeys", parityManagementKeys},
 	{"OneWayAuthentication", parityOneWayAuthentication},
 	// E: keys.
@@ -361,15 +372,37 @@ func (p parity) sw(t *testing.T, probe, step string) uint16 {
 }
 
 // checkReplay sends the raw command cmd for step of probe, reads any 61xx
-// continuations, checks every response APDU against the hardware, and returns
-// the response data and the final status word.
+// continuations, checks every response APDU against the hardware, and the
+// fact named after step if the probe has one, and returns the response data
+// and the final status word.
 func (p parity) checkReplay(t *testing.T, yk *pivtest.Conn, probe, step string, cmd []byte) ([]byte, uint16) {
 	t.Helper()
 	data, got, sw := parityReplay(t, yk, cmd)
 	if want := p.steps(t, probe, step); !slices.Equal(got, want) {
 		t.Errorf("%s %s: % x answered %v, hardware answered %v", probe, step, cmd, got, want)
 	}
+	if _, ok := p.probe(t, probe).Facts[step]; ok {
+		p.checkFact(t, probe, step, parityReadFact(got))
+	}
 	return data, sw
+}
+
+// parityReadFact returns the fact that the collector records for a read that
+// it continues with GET RESPONSE while the card answers 61xx: the first and
+// last status words, the data length of each response APDU, and, for a
+// chained response that completes, the length that followed the first APDU.
+func parityReadFact(apdus []hwAPDU) map[string]any {
+	chunks, total := make([]int, len(apdus)), 0
+	for i, a := range apdus {
+		chunks[i] = a.Bytes
+		total += a.Bytes
+	}
+	first, last := apdus[0].SW, apdus[len(apdus)-1].SW
+	fact := map[string]any{"start_sw": first, "end_sw": last, "chunk_bytes": chunks}
+	if strings.HasPrefix(first, "61") && last == "9000" {
+		fact["bytes_remaining_after_start"] = total - chunks[0]
+	}
+	return fact
 }
 
 // parityReplay sends cmd and then, like the collector, GET RESPONSE for the
@@ -523,8 +556,15 @@ func (p parity) checkSlotAttestation(t *testing.T, issuer, cert *x509.Certificat
 	if key, isKey := cert.PublicKey.(interface{ Equal(crypto.PublicKey) bool }); !isKey || !key.Equal(pub) {
 		fail("attests a key other than the generated one")
 	}
+	// The extension holds READ CONFIG tag 04, whose FIPS bit (80) the report
+	// records apart from the form factor.
 	var formFactor byte
+	var fips bool
 	p.fact(t, "A.read_config", "page_0.form_factor", &formFactor)
+	p.fact(t, "A.read_config", "page_0.fips", &fips)
+	if fips {
+		formFactor |= 0x80
+	}
 	v := p.fw.Version()
 	want := map[string][]byte{
 		oidYubicoFirmwareVersion.String(): {byte(v.Major), byte(v.Minor), byte(v.Patch)},
@@ -657,11 +697,6 @@ func parityTranscripts(t *testing.T, p parity) {
 			restorePIV,
 		}},
 		{"A.objects.bitgt", []step{{"get_data.7f61", probeGetData(0x7f61)}}},
-		{"B.discovery.command_chaining", []step{
-			{"discovery.case3", discovery},
-			{"first_fragment", []byte{0x10, pivtest.InsGetData, 0x3f, 0xff, 0x02, 0x5c, 0x01}},
-			{"last_fragment", []byte{0x00, pivtest.InsGetData, 0x3f, 0xff, 0x01, 0x7e}},
-		}},
 		{"I.get_data_validation", []step{
 			{"empty_certificate.normal", shortAPDU(pivtest.InsGetData, 0x3f, 0xff, emptyCertificate)},
 			{"empty_certificate.invalid_params", shortAPDU(pivtest.InsGetData, 0x00, 0x00, emptyCertificate)},
@@ -696,9 +731,10 @@ func parityTranscripts(t *testing.T, p parity) {
 		}})
 	}
 
-	// parityAttestationCertificate checks the read of 5FFF01.
+	// parityDiscovery checks the read of 7E, and parityAttestationCertificate
+	// that of 5FFF01.
 	objects := script{probe: "A.objects"}
-	ids := []uint32{0x7e, 0x5f0000, 0x5fa100, 0x5fff00, 0x5fffff}
+	ids := []uint32{0x5f0000, 0x5fa100, 0x5fff00, 0x5fffff}
 	for id := uint32(0x5fc101); id <= 0x5fc121; id++ {
 		ids = append(ids, id)
 	}
@@ -754,6 +790,28 @@ func parityTranscripts(t *testing.T, p parity) {
 			}
 		})
 	}
+}
+
+// parityDiscovery checks the read of the Discovery Object (7E) and its
+// contents (A.objects), and that reading it with command chaining returns the
+// same data (B.discovery.command_chaining).
+func parityDiscovery(t *testing.T, p parity) {
+	const objects, chaining = "A.objects", "B.discovery.command_chaining"
+	read := probeGetData(0x7e)
+	resp, _ := p.checkReplay(t, p.open(t), objects, "get_data.7e", read)
+	p.checkFact(t, objects, "get_data.7e.tlvs", parityTLVShapes(t, resp))
+	discovery := parityTLV(t, resp, 0x7e)
+	p.checkFact(t, objects, "discovery.tlvs", parityTLVShapes(t, discovery))
+	p.checkFact(t, objects, "discovery.aid", hex.EncodeToString(parityTLV(t, discovery, 0x4f)))
+	p.checkFact(t, objects, "discovery.pin_usage_policy", hex.EncodeToString(parityTLV(t, discovery, 0x5f2f)))
+
+	yk := p.open(t)
+	unchained, _ := p.checkReplay(t, yk, chaining, "discovery.case3", read)
+	start, sw := p.checkReplay(t, yk, chaining, "first_fragment", []byte{0x10, pivtest.InsGetData, 0x3f, 0xff, 0x02, 0x5c, 0x01})
+	p.checkFact(t, chaining, "start_sw", fmt.Sprintf("%04x", sw))
+	p.checkFact(t, chaining, "start_bytes", len(start))
+	chained, _ := p.checkReplay(t, yk, chaining, "last_fragment", []byte{0x00, pivtest.InsGetData, 0x3f, 0xff, 0x01, 0x7e})
+	p.checkFact(t, chaining, "matches_unchained", bytes.Equal(chained, unchained))
 }
 
 // parityVersion checks the version that PIV reports (A.version_serial).
@@ -819,7 +877,9 @@ func parityReadConfig(t *testing.T, p parity) {
 
 // parityAttestationCertificate checks reads of the device attestation
 // certificate (5FFF01), which the fake encodes with the hardware's exact
-// length, and its structure (A.attestation_certificate).
+// length, and its structure (A.attestation_certificate): the certificate TLV
+// (70), which FIPS firmware follows with its certificate info (71, reported
+// as cert_info) and an empty error detection code (FE).
 func parityAttestationCertificate(t *testing.T, p parity) {
 	const probe = "A.attestation_certificate"
 	yk := p.open(t)
@@ -831,6 +891,9 @@ func parityAttestationCertificate(t *testing.T, p parity) {
 	p.checkFact(t, "A.objects", "get_data.5fff01.tlvs", parityTLVShapes(t, resp))
 	container := parityTLV(t, resp, 0x53)
 	p.checkFact(t, probe, "container_tlvs", parityTLVShapes(t, container))
+	if _, ok := p.probe(t, probe).Facts["cert_info"]; ok {
+		p.checkFact(t, probe, "cert_info", hex.EncodeToString(parityTLV(t, container, 0x71)))
+	}
 	der := parityTLV(t, container, 0x70)
 	p.checkFact(t, probe, "der_bytes", len(der))
 	cert, err := x509.ParseCertificate(der)
@@ -931,6 +994,8 @@ func parityPendingResponse(t *testing.T, p parity) {
 			if want := p.steps(t, probe, "start"); !slices.Equal(got, want) {
 				t.Fatalf("GET DATA 5FFF01 answered %v, hardware answered %v", got, want)
 			}
+			p.checkFact(t, probe, "start_sw", got[0].SW)
+			p.checkFact(t, probe, "start_bytes", got[0].Bytes)
 			cmd := tc.cmd
 			if cmd[1] == pivtest.InsGetResponse {
 				// Only P1 or P2 differ from a regular GET RESPONSE.
@@ -988,9 +1053,12 @@ func parityPINRecovery(t *testing.T, p parity) {
 	p.checkFact(t, probe, "recovery_verified", verified)
 }
 
-// paritySetPINRetries checks SET PIN RETRIES with every credential changed,
-// the management key authenticated, and the PIN verified, which leaves the
-// factory PIN and PUK with 4 and 5 tries (C.set_pin_retries).
+// paritySetPINRetries checks SET PIN RETRIES of 4 PIN and 5 PUK tries with
+// every credential changed, the management key authenticated, and the PIN
+// verified (C.set_pin_retries): 5.7.4 resets the PIN and PUK to their factory
+// values with 4 and 5 tries, and 5.7.4 FIPS refuses the command with SW 6985.
+// Only these counts were measured; fakeyk generalizes them to any count from
+// 1 to 15.
 func paritySetPINRetries(t *testing.T, p parity) {
 	const probe = "C.set_pin_retries"
 	yk := p.open(t)
@@ -1005,6 +1073,64 @@ func paritySetPINRetries(t *testing.T, p parity) {
 	errors.As(p.checkOp(t, yk, probe, "former_puk", func(c *pivtest.Conn) error { return c.ChangePUK(testPIN, testPIN) }), &puk)
 	changed := p.changePINPUK(t, yk, probe, 2) == nil
 	p.checkFact(t, probe, "factory_values_and_retry_limits_verified", pin.Retries == 3 && puk.Retries == 4 && changed)
+}
+
+// parityFIPSFactoryCredentials checks the factory-credential gate of FIPS
+// firmware (C.fips_factory_credentials): GENERATE is refused while any of the
+// PIN, PUK, and management key has its factory value, and succeeds once all
+// three changed; afterwards, changing the PIN or the PUK back to its factory
+// value is refused, and both keep working. The collector skips the probe on
+// non-FIPS firmware, whose reports exclude it.
+func parityFIPSFactoryCredentials(t *testing.T, p parity) {
+	if !p.fw.FIPS() {
+		return
+	}
+	const probe, slot = "C.fips_factory_credentials", pivtest.SlotAuthentication
+	const puk, newPUK = "84629513", "64279518"
+	yk := p.open(t)
+	p.checkOp(t, yk, probe, "version", func(c *pivtest.Conn) error {
+		_, err := c.Version()
+		return err
+	})
+	p.readDeviceCertificate(t, yk, probe)
+
+	// The collector authenticates with the factory management key, then sends
+	// GENERATE itself.
+	generate := shortAPDU(pivtest.InsGenerate, 0x00, slot, pivtest.EncodeTLV(0xac, []byte{
+		0x80, 0x01, pivtest.AlgECCP256, 0xaa, 0x01, pivtest.PINPolicyOnce, 0xab, 0x01, pivtest.TouchPolicyNever,
+	}))
+	for _, stage := range []struct {
+		name, step string // the stage, and the step that changes a credential to reach it
+		change     func(*pivtest.Conn) error
+	}{
+		{"factory", "", nil},
+		{"pin_changed", "change_pin", func(c *pivtest.Conn) error { return c.ChangePIN(pivtest.DefaultPIN, testPIN) }},
+		{"pin_puk_changed", "change_puk", func(c *pivtest.Conn) error { return c.ChangePUK(pivtest.DefaultPUK, puk) }},
+	} {
+		if stage.change != nil {
+			p.checkOp(t, yk, probe, stage.step, stage.change)
+		}
+		p.checkOp(t, yk, probe, stage.name+".mutual", func(c *pivtest.Conn) error { return c.AuthMgmt(pivtest.DefaultMgmtKey) })
+		_, sw := p.checkReplay(t, yk, probe, stage.name+".generate", generate)
+		p.checkFact(t, probe, stage.name+"_generation_refused", sw == pivtest.SWConditionsNotMet)
+	}
+
+	p.checkOp(t, yk, probe, "change_management", func(c *pivtest.Conn) error { return c.SetMgmtKey(pivtest.DefaultMgmtKey, testKey) })
+	pub, _ := p.generate(t, yk, probe, "all_changed.generate", testKey, slot, pivtest.AlgECCP256, pivtest.PINPolicyOnce, pivtest.TouchPolicyNever)
+	p.checkOp(t, yk, probe, "all_changed.verify_pin", verifyTestPIN)
+	digest := sha256.Sum256([]byte("PIV parity FIPS key"))
+	err := p.checkRandomOp(t, yk, probe, "all_changed.sign", func(c *pivtest.Conn) error {
+		_, err := c.Sign(slot, pivtest.AlgECCP256, pub, digest[:], "")
+		return err
+	})
+	p.checkFact(t, probe, "all_changed_generation_and_signature_verified", err == nil)
+
+	refused := pivtest.SWError(pivtest.SWConditionsNotMet)
+	pinErr := p.checkOp(t, yk, probe, "restore_factory_pin", func(c *pivtest.Conn) error { return c.ChangePIN(testPIN, pivtest.DefaultPIN) })
+	pukErr := p.checkOp(t, yk, probe, "restore_factory_puk", func(c *pivtest.Conn) error { return c.ChangePUK(puk, pivtest.DefaultPUK) })
+	p.checkOp(t, yk, probe, "verify_retained_pin", verifyTestPIN)
+	p.checkOp(t, yk, probe, "change_retained_puk", func(c *pivtest.Conn) error { return c.ChangePUK(puk, newPUK) })
+	p.checkFact(t, probe, "factory_credential_restoration_refused", errors.Is(pinErr, refused) && errors.Is(pukErr, refused))
 }
 
 // parityManagementKeys checks changing the factory management key to each
@@ -1141,6 +1267,12 @@ func parityAlgorithms(t *testing.T, p parity) {
 // verifying the PIN before the first one and before each one of a PIN-always
 // key (verify_pin_N and sign_N).
 func paritySign(t *testing.T, p parity, yk *pivtest.Conn, probe string, k parityKey) {
+	// Only ECDSA signatures vary in length: DER encodes their integers
+	// minimally.
+	sign := p.checkOp
+	if k.alg == pivtest.AlgECCP256 || k.alg == pivtest.AlgECCP384 {
+		sign = p.checkRandomOp
+	}
 	verified := 0
 	for i := 1; i <= 2; i++ {
 		msg := fmt.Appendf(nil, "PIV parity signature %d", i)
@@ -1155,7 +1287,7 @@ func paritySign(t *testing.T, p parity, yk *pivtest.Conn, probe string, k parity
 		if i == 1 || k.pinPolicy == pivtest.PINPolicyAlways {
 			p.checkOp(t, yk, probe, fmt.Sprintf("verify_pin_%d", i), verifyTestPIN)
 		}
-		if p.checkRandomOp(t, yk, probe, fmt.Sprintf("sign_%d", i), func(c *pivtest.Conn) error {
+		if sign(t, yk, probe, fmt.Sprintf("sign_%d", i), func(c *pivtest.Conn) error {
 			_, err := c.Sign(k.slot, k.alg, k.pub, msg, "")
 			return err
 		}) != nil {

@@ -10,7 +10,21 @@ import (
 
 	"github.com/igloo22225/yubikey-piv-tests/fakeyk"
 	"github.com/igloo22225/yubikey-piv-tests/internal/pivtest"
+	"github.com/igloo22225/yubikey-piv-tests/smartcard"
 )
+
+// openWithTestCredentials replaces the factory PIN, PUK, and management key
+// of tg with testPIN and testKey, and returns a connection after a card
+// reset, with neither the PIN nor the management key authenticated.
+func openWithTestCredentials(t *testing.T, tg target) *pivtest.Conn {
+	t.Helper()
+	yk := tg.open(t)
+	setCredentials(t, yk)
+	if err := yk.Close(smartcard.ResetCard); err != nil {
+		t.Fatal(err)
+	}
+	return tg.open(t)
+}
 
 // TestSetPINRetries checks SET PIN RETRIES on 5.7.4 against hardware probe
 // C.set_pin_retries. With the management key and the PIN authenticated, the
@@ -61,88 +75,169 @@ func TestSetPINRetries(t *testing.T) {
 	mustAuthError(t, "ChangePUK with a wrong PUK after Reset", yk.ChangePUK("87654321", testPIN), 2)
 }
 
+// TestSetPINRetriesDenied checks SET PIN RETRIES on 5.7.4 FIPS against
+// hardware probe C.set_pin_retries: with every credential changed, the
+// management key authenticated, and the PIN verified, the command answers
+// SW 6985 and keeps the PIN, the PUK, and their retry limits.
+func TestSetPINRetriesDenied(t *testing.T) {
+	yk := fakeTarget(t, fakeyk.Firmware574FIPS, 12345678, fakeyk.PCSCProfileMacOS).open(t)
+	setCredentials(t, yk)
+	if err := yk.SetPINRetries(testKey, testPIN, 4, 5); !errors.Is(err, pivtest.SWError(pivtest.SWConditionsNotMet)) {
+		t.Fatalf("SetPINRetries(4, 5) = %v, want SW 6985", err)
+	}
+	kept := pivtest.PINMeta{MaxRetries: 3, Remaining: 3}
+	wantPINMeta(t, yk, "after the denied command", pivtest.KeyPIN, kept)
+	wantPINMeta(t, yk, "after the denied command", pivtest.KeyPUK, kept)
+	mustAuthError(t, "VerifyPIN with the factory PIN", yk.VerifyPIN(pivtest.DefaultPIN), 2)
+	mustAuthError(t, "ChangePUK from the factory PUK", yk.ChangePUK(pivtest.DefaultPUK, "87654321"), 2)
+	if err := yk.VerifyPIN(testPIN); err != nil {
+		t.Errorf("VerifyPIN with the kept PIN: %v", err)
+	}
+	if err := yk.ChangePUK(testPIN, "87654321"); err != nil {
+		t.Errorf("ChangePUK from the kept PUK: %v", err)
+	}
+}
+
 // TestSetPINRetriesFailsClosed checks that SET PIN RETRIES fails with
-// ErrNotModeled and leaves the retry limits unchanged in every case hardware
-// was not measured: firmware without a profile for the command, missing
+// ErrNotModeled and leaves the PIN and PUK unchanged in every case hardware
+// was not measured: firmware without a profile for the command, factory
+// credentials on 5.7.4 FIPS (where hardware was measured only with every
+// credential changed), and, on firmware that models the command, missing
 // management key or PIN authentication, retry counts of 0 or above 15, and a
 // command with data.
 func TestSetPINRetriesFailsClosed(t *testing.T) {
 	setRetries := func(pinTries, pukTries byte) []byte {
 		return []byte{0x00, pivtest.InsSetPINRetries, pinTries, pukTries, 0x00}
 	}
-	tests := []struct {
+	type input struct {
 		name      string
-		fw        *fakeyk.Firmware
-		mgmt, pin bool
+		mgmt, pin bool // authenticate the management key and verify the PIN first
 		cmd       []byte
-	}{
-		{"UnmodeledFirmware", fakeyk.Firmware571, true, true, setRetries(4, 5)},
-		{"NoAuthentication", fakeyk.Firmware574, false, false, setRetries(4, 5)},
-		{"ManagementKeyOnly", fakeyk.Firmware574, true, false, setRetries(4, 5)},
-		{"PINOnly", fakeyk.Firmware574, false, true, setRetries(4, 5)},
-		{"ZeroPINTries", fakeyk.Firmware574, true, true, setRetries(0, 5)},
-		{"ZeroPUKTries", fakeyk.Firmware574, true, true, setRetries(4, 0)},
-		{"SixteenPINTries", fakeyk.Firmware574, true, true, setRetries(16, 5)},
-		{"SixteenPUKTries", fakeyk.Firmware574, true, true, setRetries(4, 16)},
-		{"WithData", fakeyk.Firmware574, true, true, []byte{0x00, pivtest.InsSetPINRetries, 4, 5, 0x01, 0x00}},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			yk := fakeTarget(t, tt.fw, 12345678, fakeyk.PCSCProfileMacOS).open(t)
-			if tt.mgmt {
-				if err := yk.AuthMgmt(pivtest.DefaultMgmtKey); err != nil {
-					t.Fatal(err)
+	measured := []input{{"MeasuredInput", true, true, setRetries(4, 5)}}
+	unmeasured := []input{
+		{"NoAuthentication", false, false, setRetries(4, 5)},
+		{"ManagementKeyOnly", true, false, setRetries(4, 5)},
+		{"PINOnly", false, true, setRetries(4, 5)},
+		{"ZeroPINTries", true, true, setRetries(0, 5)},
+		{"ZeroPUKTries", true, true, setRetries(4, 0)},
+		{"SixteenPINTries", true, true, setRetries(16, 5)},
+		{"SixteenPUKTries", true, true, setRetries(4, 16)},
+		{"WithData", true, true, []byte{0x00, pivtest.InsSetPINRetries, 4, 5, 0x01, 0x00}},
+	}
+	for _, tc := range []struct {
+		name string
+		fw   *fakeyk.Firmware
+		// changed replaces the factory credentials with the test ones first,
+		// as the hardware probe did.
+		changed bool
+		inputs  []input
+	}{
+		{"UnmodeledFirmware", fakeyk.Firmware571, false, measured},
+		{"FIPSFactoryCredentials", fakeyk.Firmware574FIPS, false, measured},
+		{fakeyk.Firmware574.String(), fakeyk.Firmware574, false, unmeasured},
+		{fakeyk.Firmware574FIPS.String(), fakeyk.Firmware574FIPS, true, unmeasured},
+	} {
+		for _, in := range tc.inputs {
+			t.Run(tc.name+"/"+in.name, func(t *testing.T) {
+				tg := fakeTarget(t, tc.fw, 12345678, fakeyk.PCSCProfileMacOS)
+				var yk *pivtest.Conn
+				pin, mgmtKey := pivtest.DefaultPIN, pivtest.DefaultMgmtKey
+				if tc.changed {
+					yk, pin, mgmtKey = openWithTestCredentials(t, tg), testPIN, testKey
+				} else {
+					yk = tg.open(t)
 				}
-			}
-			if tt.pin {
-				if err := yk.VerifyPIN(pivtest.DefaultPIN); err != nil {
-					t.Fatal(err)
+				if in.mgmt {
+					if err := yk.AuthMgmt(mgmtKey); err != nil {
+						t.Fatal(err)
+					}
 				}
-			}
-			if _, sw, err := yk.Transmit(tt.cmd); !errors.Is(err, fakeyk.ErrNotModeled) {
-				t.Errorf("% x = SW %04x, %v, want ErrNotModeled", tt.cmd, sw, err)
-			}
-			factory := pivtest.PINMeta{Default: true, MaxRetries: 3, Remaining: 3}
-			wantPINMeta(t, yk, "after the refused command", pivtest.KeyPIN, factory)
-			wantPINMeta(t, yk, "after the refused command", pivtest.KeyPUK, factory)
-		})
+				if in.pin {
+					if err := yk.VerifyPIN(pin); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, sw, err := yk.Transmit(in.cmd); !errors.Is(err, fakeyk.ErrNotModeled) {
+					t.Errorf("% x = SW %04x, %v, want ErrNotModeled", in.cmd, sw, err)
+				}
+				unchanged := pivtest.PINMeta{Default: !tc.changed, MaxRetries: 3, Remaining: 3}
+				wantPINMeta(t, yk, "after the refused command", pivtest.KeyPIN, unchanged)
+				wantPINMeta(t, yk, "after the refused command", pivtest.KeyPUK, unchanged)
+			})
+		}
+	}
+}
+
+// TestFIPSFactoryCredentialRestoration checks, against hardware probe
+// C.fips_factory_credentials, that 5.7.4 FIPS firmware refuses with SW 6985
+// to change the PIN back to the factory PIN or the PUK back to the factory
+// PUK, and keeps the current ones.
+func TestFIPSFactoryCredentialRestoration(t *testing.T) {
+	yk := fakeTarget(t, fakeyk.Firmware574FIPS, 12345678, fakeyk.PCSCProfileMacOS).open(t)
+	setCredentials(t, yk)
+	refused := pivtest.SWError(pivtest.SWConditionsNotMet)
+	if err := yk.ChangePIN(testPIN, pivtest.DefaultPIN); !errors.Is(err, refused) {
+		t.Errorf("ChangePIN to the factory PIN: %v, want SW 6985", err)
+	}
+	if err := yk.ChangePUK(testPIN, pivtest.DefaultPUK); !errors.Is(err, refused) {
+		t.Errorf("ChangePUK to the factory PUK: %v, want SW 6985", err)
+	}
+	kept := pivtest.PINMeta{MaxRetries: 3, Remaining: 3}
+	wantPINMeta(t, yk, "after the refused changes", pivtest.KeyPIN, kept)
+	wantPINMeta(t, yk, "after the refused changes", pivtest.KeyPUK, kept)
+	if err := yk.VerifyPIN(testPIN); err != nil {
+		t.Errorf("VerifyPIN with the kept PIN: %v", err)
+	}
+	if err := yk.ChangePUK(testPIN, "84629513"); err != nil {
+		t.Errorf("ChangePUK from the kept PUK: %v", err)
 	}
 }
 
 // TestOneWayManagementAuth checks one-way management key authentication on
-// 5.7.4 against hardware probe D.one_way. Answering the challenge from
-// 7C{81 00} with 7C{82 <encrypted challenge>} returns an empty 9000 and
-// authorizes SET MANAGEMENT KEY. The test rotates the key through every
-// management key algorithm, authenticating one-way with each key in turn.
+// 5.7.4 and 5.7.4 FIPS against hardware probe D.one_way. Answering the
+// challenge from 7C{81 00} with 7C{82 <encrypted challenge>} returns an empty
+// 9000 and authorizes SET MANAGEMENT KEY. The test rotates the key through
+// every management key algorithm of the firmware (5.7.4 FIPS refuses 3DES,
+// D.rotate_3des), authenticating one-way with each key in turn.
 func TestOneWayManagementAuth(t *testing.T) {
-	yk := fakeTarget(t, fakeyk.Firmware574, 12345678, fakeyk.PCSCProfileMacOS).open(t)
-	keys := []struct {
+	type mgmtKey struct {
 		alg byte
 		key []byte
+	}
+	factory := mgmtKey{pivtest.AlgAES192, pivtest.DefaultMgmtKey}
+	aes128 := mgmtKey{pivtest.AlgAES128, bytes.Repeat([]byte{0x11, 0x12}, 8)}
+	aes256 := mgmtKey{pivtest.AlgAES256, bytes.Repeat([]byte{0x21, 0x22}, 16)}
+	tdes := mgmtKey{pivtest.Alg3DES, bytes.Repeat([]byte{0x31, 0x32, 0x33}, 8)}
+	for _, tc := range []struct {
+		fw   *fakeyk.Firmware
+		keys []mgmtKey
 	}{
-		{pivtest.AlgAES192, pivtest.DefaultMgmtKey},
-		{pivtest.AlgAES128, bytes.Repeat([]byte{0x11, 0x12}, 8)},
-		{pivtest.AlgAES256, bytes.Repeat([]byte{0x21, 0x22}, 16)},
-		{pivtest.Alg3DES, bytes.Repeat([]byte{0x31, 0x32, 0x33}, 8)},
-		{pivtest.AlgAES192, pivtest.DefaultMgmtKey},
-	}
-	if sw, err := setMgmtKeyInSession(yk, keys[1].alg, keys[1].key); err != nil || sw != pivtest.SWSecurityStatus {
-		t.Fatalf("SET MANAGEMENT KEY before authentication: SW %04x, %v, want 6982", sw, err)
-	}
-	for i, cur := range keys[:len(keys)-1] {
-		next := keys[i+1]
-		if err := yk.AuthMgmtOneWay(cur.alg, cur.key); err != nil {
-			t.Fatalf("AuthMgmtOneWay with algorithm %#02x: %v", cur.alg, err)
-		}
-		if sw, err := setMgmtKeyInSession(yk, next.alg, next.key); err != nil || sw != pivtest.SWOK {
-			t.Fatalf("SET MANAGEMENT KEY to algorithm %#02x after one-way authentication with %#02x: SW %04x, %v, want 9000", next.alg, cur.alg, sw, err)
-		}
-		if alg, err := yk.MgmtKeyAlg(); err != nil || alg != next.alg {
-			t.Fatalf("MgmtKeyAlg() after rotating = %#02x, %v, want %#02x", alg, err, next.alg)
-		}
-	}
-	if err := yk.AuthMgmt(pivtest.DefaultMgmtKey); err != nil {
-		t.Errorf("mutual authentication with the factory key after the rotation: %v", err)
+		{fakeyk.Firmware574, []mgmtKey{factory, aes128, aes256, tdes, factory}},
+		{fakeyk.Firmware574FIPS, []mgmtKey{factory, aes128, aes256, factory}},
+	} {
+		t.Run(tc.fw.String(), func(t *testing.T) {
+			yk := fakeTarget(t, tc.fw, 12345678, fakeyk.PCSCProfileMacOS).open(t)
+			keys := tc.keys
+			if sw, err := setMgmtKeyInSession(yk, keys[1].alg, keys[1].key); err != nil || sw != pivtest.SWSecurityStatus {
+				t.Fatalf("SET MANAGEMENT KEY before authentication: SW %04x, %v, want 6982", sw, err)
+			}
+			for i, cur := range keys[:len(keys)-1] {
+				next := keys[i+1]
+				if err := yk.AuthMgmtOneWay(cur.alg, cur.key); err != nil {
+					t.Fatalf("AuthMgmtOneWay with algorithm %#02x: %v", cur.alg, err)
+				}
+				if sw, err := setMgmtKeyInSession(yk, next.alg, next.key); err != nil || sw != pivtest.SWOK {
+					t.Fatalf("SET MANAGEMENT KEY to algorithm %#02x after one-way authentication with %#02x: SW %04x, %v, want 9000", next.alg, cur.alg, sw, err)
+				}
+				if alg, err := yk.MgmtKeyAlg(); err != nil || alg != next.alg {
+					t.Fatalf("MgmtKeyAlg() after rotating = %#02x, %v, want %#02x", alg, err, next.alg)
+				}
+			}
+			if err := yk.AuthMgmt(keys[len(keys)-1].key); err != nil {
+				t.Errorf("mutual authentication with the last key of the rotation: %v", err)
+			}
+		})
 	}
 }
 
@@ -150,19 +245,23 @@ func TestOneWayManagementAuth(t *testing.T) {
 // continues the command that requested the challenge, keeps the challenge
 // pending: a challenge read in two parts can still be answered.
 func TestOneWayChallengeAcrossGetResponse(t *testing.T) {
-	yk := fakeTarget(t, fakeyk.Firmware574, 12345678, fakeyk.PCSCProfileMacOS).open(t)
-	// Le 05 truncates the 20-byte 7C{81 challenge} response, leaving 61 0F.
-	resp, sw, err := yk.Transmit(append(oneWayAPDU(pivtest.AlgAES192, 0x81, nil), 0x05))
-	if err != nil || sw != pivtest.SWOK {
-		t.Fatalf("one-way challenge request with Le 05: SW %04x, %v, want 9000", sw, err)
-	}
-	challenge := oneWayChallenge(t, resp)
-	answer := oneWayAnswer(t, pivtest.AlgAES192, pivtest.DefaultMgmtKey, challenge)
-	if _, sw, err := yk.Transmit(oneWayAPDU(pivtest.AlgAES192, 0x82, answer)); err != nil || sw != pivtest.SWOK {
-		t.Fatalf("answer to a challenge read with GET RESPONSE: SW %04x, %v, want 9000", sw, err)
-	}
-	if sw, err := setMgmtKeyInSession(yk, pivtest.AlgAES192, pivtest.DefaultMgmtKey); err != nil || sw != pivtest.SWOK {
-		t.Errorf("SET MANAGEMENT KEY after one-way authentication: SW %04x, %v, want 9000", sw, err)
+	for _, fw := range measured574 {
+		t.Run(fw.String(), func(t *testing.T) {
+			yk := fakeTarget(t, fw, 12345678, fakeyk.PCSCProfileMacOS).open(t)
+			// Le 05 truncates the 20-byte 7C{81 challenge} response, leaving 61 0F.
+			resp, sw, err := yk.Transmit(append(oneWayAPDU(pivtest.AlgAES192, 0x81, nil), 0x05))
+			if err != nil || sw != pivtest.SWOK {
+				t.Fatalf("one-way challenge request with Le 05: SW %04x, %v, want 9000", sw, err)
+			}
+			challenge := oneWayChallenge(t, resp)
+			answer := oneWayAnswer(t, pivtest.AlgAES192, pivtest.DefaultMgmtKey, challenge)
+			if _, sw, err := yk.Transmit(oneWayAPDU(pivtest.AlgAES192, 0x82, answer)); err != nil || sw != pivtest.SWOK {
+				t.Fatalf("answer to a challenge read with GET RESPONSE: SW %04x, %v, want 9000", sw, err)
+			}
+			if sw, err := setMgmtKeyInSession(yk, pivtest.AlgAES192, testKey); err != nil || sw != pivtest.SWOK {
+				t.Errorf("SET MANAGEMENT KEY after one-way authentication: SW %04x, %v, want 9000", sw, err)
+			}
+		})
 	}
 }
 
@@ -215,30 +314,34 @@ func TestOneWayManagementAuthFailsClosed(t *testing.T) {
 			}
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			yk := fakeTarget(t, fakeyk.Firmware574, 12345678, fakeyk.PCSCProfileMacOS).open(t)
-			if err := yk.AuthMgmt(pivtest.DefaultMgmtKey); err != nil {
-				t.Fatal(err)
-			}
-			challenge := requestOneWayChallenge(t, yk, pivtest.AlgAES192)
-			tc.interrupt(t, yk, challenge)
-			right := oneWayAnswer(t, pivtest.AlgAES192, pivtest.DefaultMgmtKey, challenge)
-			if _, sw, err := yk.Transmit(oneWayAPDU(pivtest.AlgAES192, 0x82, right)); !errors.Is(err, fakeyk.ErrNotModeled) {
-				t.Errorf("right answer to the consumed challenge: SW %04x, %v, want ErrNotModeled", sw, err)
-			}
-			if sw, err := setMgmtKeyInSession(yk, pivtest.AlgAES128, newKey); err != nil || sw != pivtest.SWSecurityStatus {
-				t.Errorf("SET MANAGEMENT KEY after the consumed challenge: SW %04x, %v, want 6982", sw, err)
+		for _, fw := range measured574 {
+			t.Run(fw.String()+"/"+tc.name, func(t *testing.T) {
+				yk := fakeTarget(t, fw, 12345678, fakeyk.PCSCProfileMacOS).open(t)
+				if err := yk.AuthMgmt(pivtest.DefaultMgmtKey); err != nil {
+					t.Fatal(err)
+				}
+				challenge := requestOneWayChallenge(t, yk, pivtest.AlgAES192)
+				tc.interrupt(t, yk, challenge)
+				right := oneWayAnswer(t, pivtest.AlgAES192, pivtest.DefaultMgmtKey, challenge)
+				if _, sw, err := yk.Transmit(oneWayAPDU(pivtest.AlgAES192, 0x82, right)); !errors.Is(err, fakeyk.ErrNotModeled) {
+					t.Errorf("right answer to the consumed challenge: SW %04x, %v, want ErrNotModeled", sw, err)
+				}
+				if sw, err := setMgmtKeyInSession(yk, pivtest.AlgAES128, newKey); err != nil || sw != pivtest.SWSecurityStatus {
+					t.Errorf("SET MANAGEMENT KEY after the consumed challenge: SW %04x, %v, want 6982", sw, err)
+				}
+			})
+		}
+	}
+
+	for _, fw := range measured574 {
+		t.Run(fw.String()+"/NoPendingChallenge", func(t *testing.T) {
+			yk := fakeTarget(t, fw, 12345678, fakeyk.PCSCProfileMacOS).open(t)
+			answer := make([]byte, aes.BlockSize)
+			if _, sw, err := yk.Transmit(oneWayAPDU(pivtest.AlgAES192, 0x82, answer)); !errors.Is(err, fakeyk.ErrNotModeled) {
+				t.Errorf("answer without a challenge: SW %04x, %v, want ErrNotModeled", sw, err)
 			}
 		})
 	}
-
-	t.Run("NoPendingChallenge", func(t *testing.T) {
-		yk := fakeTarget(t, fakeyk.Firmware574, 12345678, fakeyk.PCSCProfileMacOS).open(t)
-		answer := make([]byte, aes.BlockSize)
-		if _, sw, err := yk.Transmit(oneWayAPDU(pivtest.AlgAES192, 0x82, answer)); !errors.Is(err, fakeyk.ErrNotModeled) {
-			t.Errorf("answer without a challenge: SW %04x, %v, want ErrNotModeled", sw, err)
-		}
-	})
 
 	t.Run("UnmodeledFirmware", func(t *testing.T) {
 		yk := fakeTarget(t, fakeyk.Firmware571, 12345678, fakeyk.PCSCProfileMacOS).open(t)

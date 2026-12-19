@@ -144,6 +144,12 @@ func (c *Card) deviceInfo(page byte) ([]byte, uint16, error) {
 	case 0:
 		return c.readConfigPage0(rc), swOK, nil
 	case 1:
+		// Hardware (A.read_config) was measured only with factory
+		// credentials, which report no FIPS-approved applications (tag 15),
+		// so FIPS firmware fails closed once any of them changed.
+		if c.fw.fips && !c.factoryCredentials() {
+			return nil, 0, notModeled("READ CONFIG page 1 after a FIPS credential changed")
+		}
 		return c.readConfigPage1(rc), swOK, nil
 	case 2, 3:
 		// Page 0 announces only page 1 (tag 10 = 01); pages 2 and 3 are empty.

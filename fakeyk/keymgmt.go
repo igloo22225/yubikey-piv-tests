@@ -66,7 +66,8 @@ func (c *Card) importKey(p1, p2 byte, data []byte) ([]byte, uint16, error) {
 //
 // Only the measured paths are modeled: moving a key into an empty slot and
 // deleting a key, with no certificate stored for either slot. Moving from an
-// empty slot, onto an occupied one, or with a stored certificate fails with
+// empty slot, onto an occupied one, or with a stored certificate, and moving
+// or deleting under the FIPS factory-credential gate, fail with
 // ErrNotModeled. A moved key can sign and be deleted, but its metadata and
 // attestation fail closed (see slot.moved).
 func (c *Card) moveDeleteKey(p1, p2 byte, data []byte) ([]byte, uint16, error) {
@@ -82,6 +83,9 @@ func (c *Card) moveDeleteKey(p1, p2 byte, data []byte) ([]byte, uint16, error) {
 	}
 	if !c.managementAuth {
 		return nil, swSecurityStatus, nil
+	}
+	if !c.fipsApproved() {
+		return nil, 0, notModeled("MOVE KEY with factory credentials on firmware %v", c.fw)
 	}
 	src := c.slots[p2]
 	switch {

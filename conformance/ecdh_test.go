@@ -81,28 +81,43 @@ func ecdhTarget(t *testing.T, fw *fakeyk.Firmware) (target, *pivtest.Conn) {
 }
 
 // TestECDHAgreement checks that key agreement with P-256, P-384, and X25519
-// keys generated on YubiKey 5.7.4 yields the shared secret the host computes.
+// keys generated on YubiKey 5.7.4 and 5.7.4 FIPS yields the shared secret the
+// host computes, and that 5.7.4 FIPS refuses to generate X25519 keys with
+// SW 6A80 (E.agree_x25519).
 func TestECDHAgreement(t *testing.T) {
-	for _, tt := range []struct {
-		name string
-		alg  byte
-	}{
-		{"P256", pivtest.AlgECCP256},
-		{"P384", pivtest.AlgECCP384},
-		{"X25519", pivtest.AlgX25519},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			_, yk := ecdhTarget(t, fakeyk.Firmware574)
-			agree := makeAgreer(t, yk, pivtest.SlotKeyManagement, tt.alg, pivtest.PINPolicyOnce, pivtest.TouchPolicyNever)
-			if err := yk.VerifyPIN(testPIN); err != nil {
-				t.Fatal(err)
-			}
-			for i := range 2 {
-				if err := agree(); err != nil {
-					t.Errorf("key agreement %d: %v", i+1, err)
+	for _, fw := range measured574 {
+		for _, tt := range []struct {
+			name string
+			alg  byte
+			// refusedBy is the firmware whose GENERATE refuses the key with
+			// SW 6A80, or nil.
+			refusedBy *fakeyk.Firmware
+		}{
+			{"P256", pivtest.AlgECCP256, nil},
+			{"P384", pivtest.AlgECCP384, nil},
+			{"X25519", pivtest.AlgX25519, fakeyk.Firmware574FIPS},
+		} {
+			t.Run(fw.String()+"/"+tt.name, func(t *testing.T) {
+				_, yk := ecdhTarget(t, fw)
+				slot := pivtest.SlotKeyManagement
+				if fw == tt.refusedBy {
+					_, err := yk.GenerateKey(testKey, slot, tt.alg, pivtest.PINPolicyOnce, pivtest.TouchPolicyNever)
+					if !errors.Is(err, pivtest.SWError(pivtest.SWIncorrectData)) {
+						t.Errorf("GenerateKey(%02x, %s) = %v, want SW 6A80", slot, tt.name, err)
+					}
+					return
 				}
-			}
-		})
+				agree := makeAgreer(t, yk, slot, tt.alg, pivtest.PINPolicyOnce, pivtest.TouchPolicyNever)
+				if err := yk.VerifyPIN(testPIN); err != nil {
+					t.Fatal(err)
+				}
+				for i := range 2 {
+					if err := agree(); err != nil {
+						t.Errorf("key agreement %d: %v", i+1, err)
+					}
+				}
+			})
+		}
 	}
 }
 

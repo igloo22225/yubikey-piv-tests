@@ -19,9 +19,11 @@ import (
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"errors"
 	"fmt"
 	"math/big"
 	"slices"
@@ -232,6 +234,12 @@ func (c *Card) fipsApproved() bool {
 	return c.pin != defaultPIN && c.puk != defaultPUK && !c.managementKeyIsDefault()
 }
 
+// factoryCredentials reports whether the PIN, PUK, and management key all
+// have their factory values.
+func (c *Card) factoryCredentials() bool {
+	return c.pin == defaultPIN && c.puk == defaultPUK && c.managementKeyIsDefault()
+}
+
 func validSlot(key byte) bool {
 	switch {
 	case key == 0x9a, key == 0x9c, key == 0x9d, key == 0x9e:
@@ -365,7 +373,7 @@ func (c *Card) pinRejected(pin [8]byte) bool {
 	if c.fw.longPIN && bytes.IndexByte(pin[:], 0xff) != -1 {
 		return true
 	}
-	return c.fw.pinComplexity && (pin == defaultPUK || bytes.Count(pin[:], []byte{pin[0]}) == len(pin))
+	return c.fw.pinComplexity && (pin == defaultPIN || pin == defaultPUK || bytes.Count(pin[:], []byte{pin[0]}) == len(pin))
 }
 
 func (c *Card) verify(p1, p2 byte, data []byte) ([]byte, uint16, error) {
@@ -851,7 +859,7 @@ func (c *Card) getData(p1, p2 byte, data []byte) ([]byte, uint16, error) {
 	}
 	id := uint32(tag[0])<<16 | uint32(tag[1])<<8 | uint32(tag[2])
 	if id == objectAttestation {
-		return encodeTLV(0x53, encodeTLV(0x70, c.attestCert)), swOK, nil
+		return encodeTLV(0x53, c.attestObjectValue()), swOK, nil
 	}
 	if pinProtected[id] && !c.pinVerified {
 		return nil, swSecurityStatus, nil
@@ -908,7 +916,7 @@ func (c *Card) putData(p1, p2 byte, data []byte) ([]byte, uint16, error) {
 		}
 		return nil, swOK, nil
 	}
-	used := objectSize(encodeTLV(0x70, c.attestCert))
+	used := objectSize(c.attestObjectValue())
 	for _, obj := range c.objects {
 		used += objectSize(obj)
 	}
@@ -1163,8 +1171,78 @@ func (c *Card) initAttestation(root *x509.Certificate, signer crypto.Signer) {
 	if err != nil {
 		panic(err)
 	}
+	if c.fw.attestOmitSigAlgNull {
+		if der, err = omitRSASigAlgNull(der, signer); err != nil {
+			panic(err)
+		}
+	}
 	c.attestRoot = root
 	c.attestCert = der
+}
+
+// oidSHA256WithRSA identifies the sha256WithRSAEncryption signature algorithm.
+var oidSHA256WithRSA = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 11}
+
+// omitRSASigAlgNull re-encodes certificate der without the ASN.1 NULL
+// parameters of its TBSCertificate and outer sha256WithRSAEncryption
+// algorithm identifiers, and re-signs it with signer (see
+// Firmware.attestOmitSigAlgNull). Certificates with other signature
+// algorithms are returned unchanged.
+func omitRSASigAlgNull(der []byte, signer crypto.Signer) ([]byte, error) {
+	var cert struct {
+		TBS    asn1.RawValue
+		SigAlg pkix.AlgorithmIdentifier
+		Sig    asn1.BitString
+	}
+	if rest, err := asn1.Unmarshal(der, &cert); err != nil {
+		return nil, err
+	} else if len(rest) != 0 {
+		return nil, errors.New("fakeyk: trailing data after certificate")
+	}
+	if !cert.SigAlg.Algorithm.Equal(oidSHA256WithRSA) {
+		return der, nil
+	}
+	var tbs struct {
+		Version            asn1.RawValue `asn1:"optional,explicit,default:0,tag:0"`
+		SerialNumber       asn1.RawValue
+		SignatureAlgorithm pkix.AlgorithmIdentifier
+		Issuer             asn1.RawValue
+		Validity           asn1.RawValue
+		Subject            asn1.RawValue
+		PublicKey          asn1.RawValue
+		Extensions         asn1.RawValue `asn1:"optional,explicit,tag:3"`
+	}
+	if rest, err := asn1.Unmarshal(cert.TBS.FullBytes, &tbs); err != nil {
+		return nil, err
+	} else if len(rest) != 0 {
+		return nil, errors.New("fakeyk: trailing data after TBSCertificate")
+	}
+	tbs.SignatureAlgorithm.Parameters = asn1.RawValue{}
+	cert.SigAlg.Parameters = asn1.RawValue{}
+	tbsDER, err := asn1.Marshal(tbs)
+	if err != nil {
+		return nil, err
+	}
+	digest := sha256.Sum256(tbsDER)
+	sig, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+	if err != nil {
+		return nil, err
+	}
+	cert.TBS = asn1.RawValue{FullBytes: tbsDER}
+	cert.Sig = asn1.BitString{Bytes: sig, BitLength: len(sig) * 8}
+	return asn1.Marshal(cert)
+}
+
+// attestObjectValue returns the value of the device attestation certificate
+// object (5FFF01): the certificate container 70{cert}, followed with
+// Firmware.attestContainerFull by uncompressed certificate info 71{00} and an
+// empty error detection code FE{}.
+func (c *Card) attestObjectValue() []byte {
+	cert := encodeTLV(0x70, c.attestCert)
+	if !c.fw.attestContainerFull {
+		return cert
+	}
+	return slices.Concat(cert, encodeTLV(0x71, []byte{0x00}), encodeTLV(0xfe, nil))
 }
 
 // attest generates an attestation certificate for the key in slot p1, signed

@@ -15,16 +15,19 @@ import (
 )
 
 // rsaSizes are the PIV RSA key algorithms, all of which 5.7.4 hardware
-// generates and signs with.
+// generates and signs with, and all but RSA-1024 on 5.7.4 FIPS.
 var rsaSizes = []struct {
 	name string
 	alg  byte
 	bits int
+	// refusedBy is the firmware whose GENERATE refuses the size with SW 6A80
+	// (E.sign_rsa1024), or nil.
+	refusedBy *fakeyk.Firmware
 }{
-	{"RSA1024", pivtest.AlgRSA1024, 1024},
-	{"RSA2048", pivtest.AlgRSA2048, 2048},
-	{"RSA3072", pivtest.AlgRSA3072, 3072},
-	{"RSA4096", pivtest.AlgRSA4096, 4096},
+	{"RSA1024", pivtest.AlgRSA1024, 1024, fakeyk.Firmware574FIPS},
+	{"RSA2048", pivtest.AlgRSA2048, 2048, nil},
+	{"RSA3072", pivtest.AlgRSA3072, 3072, nil},
+	{"RSA4096", pivtest.AlgRSA4096, 4096, nil},
 }
 
 // rsaSHA256DigestInfo is the DER DigestInfo prefix of a SHA-256 digest
@@ -48,13 +51,22 @@ func rsaPKCS1v15Block(size int, digest [sha256.Size]byte) []byte {
 	return block
 }
 
+// rsaTarget returns a connection to a new fake card of fw with the test
+// credentials set, as 5.7.4 FIPS firmware requires for GENERATE.
+func rsaTarget(t *testing.T, fw *fakeyk.Firmware) *pivtest.Conn {
+	t.Helper()
+	yk := fakeTarget(t, fw, 12345678, fakeyk.PCSCProfileMacOS).open(t)
+	setCredentials(t, yk)
+	return yk
+}
+
 // rsaGenerate generates a bits-sized RSA key in slot with the given policies,
-// and checks the public key that GENERATE returns. Hardware was measured
-// generating and signing with RSA keys, not reporting their metadata, which
-// fails closed (TestRSAUnmodeled).
+// authenticating with testKey, and checks the public key that GENERATE
+// returns. Hardware was measured generating and signing with RSA keys, not
+// reporting their metadata, which fails closed (TestRSAUnmodeled).
 func rsaGenerate(t *testing.T, yk *pivtest.Conn, slot, alg byte, bits int, pinPolicy, touchPolicy byte) *rsa.PublicKey {
 	t.Helper()
-	key, err := yk.GenerateKey(pivtest.DefaultMgmtKey, slot, alg, pinPolicy, touchPolicy)
+	key, err := yk.GenerateKey(testKey, slot, alg, pinPolicy, touchPolicy)
 	if err != nil {
 		t.Fatalf("GenerateKey(%02x, RSA-%d): %v", slot, bits, err)
 	}
@@ -91,37 +103,51 @@ func rsaSignAndVerify(t *testing.T, yk *pivtest.Conn, slot, alg byte, pub *rsa.P
 	}
 }
 
-// TestRSAGenerateAndSign generates every RSA key size on 5.7.4 and verifies
-// PKCS #1 v1.5 signatures made with the raw RSA private key operation. From
+// TestRSAGenerateAndSign generates every RSA key size on 5.7.4 and 5.7.4 FIPS
+// and verifies PKCS #1 v1.5 signatures made with the raw RSA private key
+// operation, or checks that the firmware refuses the size with SW 6A80. From
 // RSA-2048 up, the GENERAL AUTHENTICATE data (266, 394, and 522 bytes) needs
 // command chaining, and the response needs GET RESPONSE.
 func TestRSAGenerateAndSign(t *testing.T) {
-	for _, tt := range rsaSizes {
-		t.Run(tt.name, func(t *testing.T) {
-			yk := fakeTarget(t, fakeyk.Firmware574, 12345678, fakeyk.PCSCProfileMacOS).open(t)
-			slot := pivtest.SlotAuthentication
-			pub := rsaGenerate(t, yk, slot, tt.alg, tt.bits, pivtest.PINPolicyOnce, pivtest.TouchPolicyNever)
-			if err := yk.VerifyPIN(pivtest.DefaultPIN); err != nil {
-				t.Fatal(err)
-			}
-			rsaSignAndVerify(t, yk, slot, tt.alg, pub, "first")
-			rsaSignAndVerify(t, yk, slot, tt.alg, pub, "second")
-		})
+	for _, fw := range measured574 {
+		for _, tt := range rsaSizes {
+			t.Run(fw.String()+"/"+tt.name, func(t *testing.T) {
+				yk := rsaTarget(t, fw)
+				slot := pivtest.SlotAuthentication
+				if fw == tt.refusedBy {
+					_, err := yk.GenerateKey(testKey, slot, tt.alg, pivtest.PINPolicyOnce, pivtest.TouchPolicyNever)
+					if !errors.Is(err, pivtest.SWError(pivtest.SWIncorrectData)) {
+						t.Errorf("GenerateKey(%02x, RSA-%d) = %v, want SW 6A80", slot, tt.bits, err)
+					}
+					return
+				}
+				pub := rsaGenerate(t, yk, slot, tt.alg, tt.bits, pivtest.PINPolicyOnce, pivtest.TouchPolicyNever)
+				if err := yk.VerifyPIN(testPIN); err != nil {
+					t.Fatal(err)
+				}
+				rsaSignAndVerify(t, yk, slot, tt.alg, pub, "first")
+				rsaSignAndVerify(t, yk, slot, tt.alg, pub, "second")
+			})
+		}
 	}
 }
 
 // TestRSAPINAlwaysChained checks that a PIN-always RSA-2048 key signs after
 // VERIFY even though its chained GENERAL AUTHENTICATE puts a first fragment
-// between VERIFY and the final fragment, as measured on 5.7.4.
+// between VERIFY and the final fragment, as measured on 5.7.4 and 5.7.4 FIPS.
 func TestRSAPINAlwaysChained(t *testing.T) {
-	yk := fakeTarget(t, fakeyk.Firmware574, 12345678, fakeyk.PCSCProfileMacOS).open(t)
-	slot := pivtest.SlotSignature
-	pub := rsaGenerate(t, yk, slot, pivtest.AlgRSA2048, 2048, pivtest.PINPolicyAlways, pivtest.TouchPolicyNever)
-	for _, msg := range []string{"first", "second"} {
-		if err := yk.VerifyPIN(pivtest.DefaultPIN); err != nil {
-			t.Fatal(err)
-		}
-		rsaSignAndVerify(t, yk, slot, pivtest.AlgRSA2048, pub, msg)
+	for _, fw := range measured574 {
+		t.Run(fw.String(), func(t *testing.T) {
+			yk := rsaTarget(t, fw)
+			slot := pivtest.SlotSignature
+			pub := rsaGenerate(t, yk, slot, pivtest.AlgRSA2048, 2048, pivtest.PINPolicyAlways, pivtest.TouchPolicyNever)
+			for _, msg := range []string{"first", "second"} {
+				if err := yk.VerifyPIN(testPIN); err != nil {
+					t.Fatal(err)
+				}
+				rsaSignAndVerify(t, yk, slot, pivtest.AlgRSA2048, pub, msg)
+			}
+		})
 	}
 }
 
@@ -136,36 +162,46 @@ func TestRSAUnmodeled(t *testing.T) {
 		}
 	})
 
-	t.Run(fakeyk.Firmware574.String(), func(t *testing.T) {
-		yk := fakeTarget(t, fakeyk.Firmware574, 12345678, fakeyk.PCSCProfileMacOS).open(t)
-		slot, alg := pivtest.SlotAuthentication, pivtest.AlgRSA1024
-		pub := rsaGenerate(t, yk, slot, alg, 1024, pivtest.PINPolicyOnce, pivtest.TouchPolicyNever)
-		if err := yk.VerifyPIN(pivtest.DefaultPIN); err != nil {
-			t.Fatal(err)
-		}
-
-		if _, err := yk.Attest(slot); !errors.Is(err, fakeyk.ErrNotModeled) {
-			t.Errorf("Attest(%02x) of an RSA key = %v, want ErrNotModeled", slot, err)
-		}
-		if _, err := yk.KeyMetadata(slot); !errors.Is(err, fakeyk.ErrNotModeled) {
-			t.Errorf("KeyMetadata(%02x) of an RSA key = %v, want ErrNotModeled", slot, err)
-		}
-
-		block := rsaPKCS1v15Block(pub.Size(), sha256.Sum256([]byte("unmodeled")))
-		for _, tc := range []struct {
-			name  string
-			input []byte
-		}{
-			{"an empty input", nil},
-			{"a block one byte short", block[1:]},
-			{"a block with an extra leading zero", append([]byte{0x00}, block...)},
-			{"an input above the modulus", bytes.Repeat([]byte{0xff}, pub.Size())},
-		} {
-			if _, err := yk.RawRSAAuth(slot, alg, tc.input); !errors.Is(err, fakeyk.ErrNotModeled) {
-				t.Errorf("RawRSAAuth(%02x) of %s (%d bytes) = %v, want ErrNotModeled", slot, tc.name, len(tc.input), err)
+	// The smallest RSA key each measured firmware generates.
+	for _, tc := range []struct {
+		fw   *fakeyk.Firmware
+		alg  byte
+		bits int
+	}{
+		{fakeyk.Firmware574, pivtest.AlgRSA1024, 1024},
+		{fakeyk.Firmware574FIPS, pivtest.AlgRSA2048, 2048},
+	} {
+		t.Run(tc.fw.String(), func(t *testing.T) {
+			yk := rsaTarget(t, tc.fw)
+			slot, alg := pivtest.SlotAuthentication, tc.alg
+			pub := rsaGenerate(t, yk, slot, alg, tc.bits, pivtest.PINPolicyOnce, pivtest.TouchPolicyNever)
+			if err := yk.VerifyPIN(testPIN); err != nil {
+				t.Fatal(err)
 			}
-		}
 
-		rsaSignAndVerify(t, yk, slot, alg, pub, "after unmodeled operations")
-	})
+			if _, err := yk.Attest(slot); !errors.Is(err, fakeyk.ErrNotModeled) {
+				t.Errorf("Attest(%02x) of an RSA key = %v, want ErrNotModeled", slot, err)
+			}
+			if _, err := yk.KeyMetadata(slot); !errors.Is(err, fakeyk.ErrNotModeled) {
+				t.Errorf("KeyMetadata(%02x) of an RSA key = %v, want ErrNotModeled", slot, err)
+			}
+
+			block := rsaPKCS1v15Block(pub.Size(), sha256.Sum256([]byte("unmodeled")))
+			for _, in := range []struct {
+				name  string
+				input []byte
+			}{
+				{"an empty input", nil},
+				{"a block one byte short", block[1:]},
+				{"a block with an extra leading zero", append([]byte{0x00}, block...)},
+				{"an input above the modulus", bytes.Repeat([]byte{0xff}, pub.Size())},
+			} {
+				if _, err := yk.RawRSAAuth(slot, alg, in.input); !errors.Is(err, fakeyk.ErrNotModeled) {
+					t.Errorf("RawRSAAuth(%02x) of %s (%d bytes) = %v, want ErrNotModeled", slot, in.name, len(in.input), err)
+				}
+			}
+
+			rsaSignAndVerify(t, yk, slot, alg, pub, "after unmodeled operations")
+		})
+	}
 }

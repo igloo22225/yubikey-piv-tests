@@ -16,6 +16,10 @@ func shortAPDU(ins, p1, p2 byte, data []byte) []byte {
 	return append([]byte{0x00, ins, p1, p2, byte(len(data))}, data...)
 }
 
+// measured574 are the firmware profiles modeled on the 5.7.4 hardware reports
+// (testdata/hardware/5.7.4.json and 5.7.4-fips.json).
+var measured574 = []*fakeyk.Firmware{fakeyk.Firmware574, fakeyk.Firmware574FIPS}
+
 // measuredFraming reports whether fw models the APDU framing and parameter
 // validation measured on 5.7.4 hardware (Firmware.framing in fakeyk):
 // extended APDUs, short Le truncation with 61xx, GET RESPONSE without a
@@ -23,12 +27,12 @@ func shortAPDU(ins, p1, p2 byte, data []byte) []byte {
 // GET METADATA parameters and references. Other firmware fails closed with
 // fakeyk.ErrNotModeled in those cases.
 func measuredFraming(fw *fakeyk.Firmware) bool {
-	return fw == fakeyk.Firmware574
+	return slices.Contains(measured574, fw)
 }
 
-// TestAPDUFraming checks command and response APDU framing on firmware 5.7.4:
-// short and extended lengths, Le truncation with 61xx, command chaining, and
-// GET RESPONSE, as measured on a YubiKey 5.7.4.
+// TestAPDUFraming checks command and response APDU framing on firmware 5.7.4
+// and 5.7.4 FIPS: short and extended lengths, Le truncation with 61xx,
+// command chaining, and GET RESPONSE, as measured on both keys.
 func TestAPDUFraming(t *testing.T) {
 	version := []byte{0x05, 0x07, 0x04}
 	discovery := []byte{
@@ -96,16 +100,18 @@ func TestAPDUFraming(t *testing.T) {
 			{getResponse(0x00, 0x00, 0x00), nil, pivtest.SWIncorrectData},
 		}},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			yk := fakeTarget(t, fakeyk.Firmware574, 12345678, fakeyk.PCSCProfileMacOS).connect(t)
-			for _, ex := range tt.exchanges {
-				data, sw, err := yk.RawTransmit(ex.cmd)
-				if err != nil || sw != ex.sw || !bytes.Equal(data, ex.data) {
-					t.Fatalf("%x = %x, SW %04x, %v, want %x, SW %04x", ex.cmd, data, sw, err, ex.data, ex.sw)
+	for _, fw := range measured574 {
+		for _, tt := range tests {
+			t.Run(fw.String()+"/"+tt.name, func(t *testing.T) {
+				yk := fakeTarget(t, fw, 12345678, fakeyk.PCSCProfileMacOS).connect(t)
+				for _, ex := range tt.exchanges {
+					data, sw, err := yk.RawTransmit(ex.cmd)
+					if err != nil || sw != ex.sw || !bytes.Equal(data, ex.data) {
+						t.Fatalf("%x = %x, SW %04x, %v, want %x, SW %04x", ex.cmd, data, sw, err, ex.data, ex.sw)
+					}
 				}
-			}
-		})
+			})
+		}
 	}
 }
 
@@ -136,12 +142,34 @@ func TestAPDUFramingUnmeasured(t *testing.T) {
 
 // TestAppletSelectAndReadConfig checks SELECT parameters, the YubiHSM Auth,
 // OATH, and FIDO applications, and the management application's device
-// information (READ CONFIG) on firmware 5.7.4.
+// information (READ CONFIG) on firmware 5.7.4 and 5.7.4 FIPS.
 func TestAppletSelectAndReadConfig(t *testing.T) {
+	for _, dev := range []deviceInfo574{
+		// A YubiKey 5C: USB-C keychain.
+		{fakeyk.Firmware574, []byte{0x03, 0x3f}, []byte{0x03, 0x1e}, 0x03, []byte{0x00, 0x00}, 0x00},
+		// A YubiKey 5C Nano FIPS: USB-C nano with the FIPS bit (80), and
+		// without U2F (02) among its USB applications.
+		{fakeyk.Firmware574FIPS, []byte{0x03, 0x3d}, []byte{0x03, 0x1c}, 0x84, []byte{0x00, 0x1f}, 0x01},
+	} {
+		t.Run(dev.fw.String(), func(t *testing.T) { testAppletSelectAndReadConfig(t, dev) })
+	}
+}
+
+// deviceInfo574 is the READ CONFIG device information that differs between
+// the measured 5.7.4 keys.
+type deviceInfo574 struct {
+	fw                       *fakeyk.Firmware
+	usbSupported, usbEnabled []byte // tags 01 and 03
+	formFactor               byte   // tag 04
+	fipsCapable              []byte // tag 14
+	pinComplexity            byte   // tag 16
+}
+
+func testAppletSelectAndReadConfig(t *testing.T, dev deviceInfo574) {
 	const serial = 12345678
 	open := func(t *testing.T) *pivtest.Conn {
 		t.Helper()
-		return fakeTarget(t, fakeyk.Firmware574, serial, fakeyk.PCSCProfileMacOS).connect(t)
+		return fakeTarget(t, dev.fw, serial, fakeyk.PCSCProfileMacOS).connect(t)
 	}
 
 	t.Run("SelectParameters", func(t *testing.T) {
@@ -165,9 +193,10 @@ func TestAppletSelectAndReadConfig(t *testing.T) {
 		}{
 			// The YubiHSM Auth application answers with its version (tag 79).
 			{"YubiHSM Auth", pivtest.AIDHSMAUTH, []byte{0x79, 0x03, 0x05, 0x07, 0x04}, pivtest.SWOK},
-			// OATH is disabled over USB on the measured key (absent from the
-			// enabled mask 031E). FIDO is enabled over USB, but the CCID
-			// interface does not expose it, so its SELECT fails all the same.
+			// OATH is disabled over USB on the measured keys (absent from the
+			// enabled masks 031E and 031C). FIDO is enabled over USB, but the
+			// CCID interface does not expose it, so its SELECT fails all the
+			// same.
 			{"OATH", pivtest.AIDOATH, nil, pivtest.SWFileNotFound},
 			{"FIDO", pivtest.AIDFIDO, nil, pivtest.SWFileNotFound},
 		} {
@@ -188,10 +217,10 @@ func TestAppletSelectAndReadConfig(t *testing.T) {
 			want []pivtest.TLV
 		}{
 			{0, 52, []pivtest.TLV{
-				{Tag: 0x01, Value: []byte{0x03, 0x3f}},                         // USB applications supported
-				{Tag: 0x03, Value: []byte{0x03, 0x1e}},                         // USB applications enabled
+				{Tag: 0x01, Value: dev.usbSupported},                           // USB applications supported
+				{Tag: 0x03, Value: dev.usbEnabled},                             // USB applications enabled
 				{Tag: 0x02, Value: binary.BigEndian.AppendUint32(nil, serial)}, // serial number
-				{Tag: 0x04, Value: []byte{0x03}},                               // form factor: USB-C keychain
+				{Tag: 0x04, Value: []byte{dev.formFactor}},                     // form factor
 				{Tag: 0x05, Value: []byte{0x05, 0x07, 0x04}},                   // firmware version
 				{Tag: 0x06, Value: []byte{0x00, 0x00}},                         // auto-eject timeout
 				{Tag: 0x07, Value: []byte{0x0f}},                               // challenge-response timeout
@@ -206,9 +235,9 @@ func TestAppletSelectAndReadConfig(t *testing.T) {
 				{Tag: 0x11, Value: []byte{0x00, 0x00, 0x00, 0x00}}, // free-form data
 				{Tag: 0x12, Value: []byte{0x00}},                   // HID initialization delay
 				{Tag: 0x13, Value: []byte("78CLUFX5000P")},         // part number
-				{Tag: 0x14, Value: []byte{0x00, 0x00}},             // FIPS-capable applications
+				{Tag: 0x14, Value: dev.fipsCapable},                // FIPS-capable applications
 				{Tag: 0x15, Value: []byte{0x00, 0x00}},             // FIPS-approved applications
-				{Tag: 0x16, Value: []byte{0x00}},                   // PIN complexity
+				{Tag: 0x16, Value: []byte{dev.pinComplexity}},      // PIN complexity
 				{Tag: 0x17, Value: []byte{0x00}},                   // NFC restricted
 				{Tag: 0x18, Value: []byte{0x00, 0x00}},             // reset-blocked applications
 			}},
@@ -236,4 +265,47 @@ func TestAppletSelectAndReadConfig(t *testing.T) {
 			}
 		}
 	})
+
+	if dev.fw.FIPS() {
+		// Hardware reported the FIPS-approved applications (page 1, tag 15)
+		// only with the factory credentials, so page 1 fails closed once any
+		// of them changed. Page 0 holds no FIPS approval and stays readable.
+		for _, tc := range []struct {
+			name          string
+			pin, puk, key bool
+		}{
+			{"PINChanged", true, false, false},
+			{"PINAndPUKChanged", true, true, false},
+			{"ManagementKeyChanged", false, false, true},
+			{"CredentialsChanged", true, true, true},
+		} {
+			t.Run("ReadConfigWith"+tc.name, func(t *testing.T) {
+				yk := fakeTarget(t, dev.fw, serial, fakeyk.PCSCProfileMacOS).open(t)
+				if tc.pin {
+					if err := yk.ChangePIN(pivtest.DefaultPIN, testPIN); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.puk {
+					if err := yk.ChangePUK(pivtest.DefaultPUK, testPIN); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.key {
+					if err := yk.SetMgmtKey(pivtest.DefaultMgmtKey, testKey); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := yk.SelectManagement(); err != nil {
+					t.Fatal(err)
+				}
+				if data, sw, err := yk.ReadConfig(0); err != nil || sw != pivtest.SWOK || len(data) != 52 {
+					t.Errorf("READ CONFIG page 0 = %x, SW %04x, %v, want 52 bytes, SW 9000", data, sw, err)
+				}
+				if data, sw, err := yk.ReadConfig(1); !errors.Is(err, fakeyk.ErrNotModeled) {
+					t.Errorf("READ CONFIG page 1 = %x, SW %04x, %v, want ErrNotModeled", data, sw, err)
+				}
+			})
+		}
+	}
 }

@@ -362,7 +362,8 @@ func TestUnplug(t *testing.T) {
 
 // TestAttestationChain verifies the 3-tier X.509 attestation chain
 // (root -> 5FFF01 -> slot cert) for both the default ephemeral root CA and a
-// custom CA supplied via WithAttestationCA.
+// custom CA supplied via WithAttestationCA, including the 5.7.4 FIPS 5FFF01
+// container and its RSA signature algorithm without NULL parameters.
 func TestAttestationChain(t *testing.T) {
 	selectPIV := []byte{0x00, insSelect, 0x04, 0x00, 0x05, 0xa0, 0x00, 0x00, 0x03, 0x08}
 	getAttestCert := []byte{0x00, insGetData, 0x3f, 0xff, 0x05, 0x5c, 0x03, 0x5f, 0xff, 0x01}
@@ -383,6 +384,10 @@ func TestAttestationChain(t *testing.T) {
 		defer conn.Close(smartcard.LeaveCard)
 		transmitAll(t, conn, selectPIV)
 		card.managementAuth = true
+		// Change all three credentials to pass Firmware.fipsApprovedGate.
+		card.pin = [8]byte{'2', '4', '6', '8', '1', '3', '5', '7'}
+		card.puk = [8]byte{'8', '6', '4', '2', '7', '5', '3', '1'}
+		card.managementKey = bytes.Repeat([]byte{0x42}, 24)
 		transmitAll(t, conn, genP256Slot9a)
 
 		rawObj := transmitAll(t, conn, getAttestCert)
@@ -391,8 +396,15 @@ func TestAttestationChain(t *testing.T) {
 			t.Fatalf("unexpected 5FFF01 outer TLV: % x, %v", rawObj, err)
 		}
 		inner, err := parseTLVs(outer[0].value)
-		if err != nil || len(inner) != 1 || inner[0].tag != 0x70 {
+		if err != nil || len(inner) == 0 || inner[0].tag != 0x70 {
 			t.Fatalf("unexpected 5FFF01 inner TLV: % x, %v", outer[0].value, err)
+		}
+		want := encodeTLV(0x70, inner[0].value)
+		if card.fw.attestContainerFull {
+			want = append(want, 0x71, 0x01, 0x00, 0xfe, 0x00)
+		}
+		if !bytes.Equal(outer[0].value, want) {
+			t.Fatalf("firmware %v: unexpected 5FFF01 container: % x", card.fw, outer[0].value)
 		}
 		if deviceCert, err = x509.ParseCertificate(inner[0].value); err != nil {
 			t.Fatalf("parse 5FFF01: %v", err)
@@ -423,11 +435,18 @@ func TestAttestationChain(t *testing.T) {
 		}
 	}
 
+	// sha256WithRSAEncryption without NULL parameters, as on 5.7.4 FIPS.
+	sigAlgNoNull := []byte{0x30, 0x0b, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b}
+
 	// Default ephemeral root CA on YubiKey 5 (non-FIPS and FIPS).
-	for _, fw := range []*Firmware{Firmware571, Firmware543FIPS} {
+	for _, fw := range []*Firmware{Firmware571, Firmware543FIPS, Firmware574FIPS} {
 		card := New(fw, 123456)
 		deviceCert, slotCert := fetchCerts(t, card)
 		verifyChain(t, card.AttestationRoot(), deviceCert, slotCert)
+		if fw == Firmware574FIPS && (len(deviceCert.Raw) != 775 || bytes.Count(deviceCert.Raw, sigAlgNoNull) != 2) {
+			t.Errorf("firmware %v: 5FFF01 is %d bytes with %d RSA signature algorithms without NULL, want 775 bytes and 2",
+				fw, len(deviceCert.Raw), bytes.Count(deviceCert.Raw, sigAlgNoNull))
+		}
 
 		var sawFW, sawFIPS bool
 		for _, ext := range deviceCert.Extensions {
@@ -469,12 +488,17 @@ func TestAttestationChain(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	customCard := New(Firmware571, 654321, WithAttestationCA(customRoot, customKey))
-	if customCard.AttestationRoot() != customRoot {
-		t.Fatalf("AttestationRoot() did not return custom root")
+	for _, fw := range []*Firmware{Firmware571, Firmware574FIPS} {
+		customCard := New(fw, 654321, WithAttestationCA(customRoot, customKey))
+		if customCard.AttestationRoot() != customRoot {
+			t.Fatalf("firmware %v: AttestationRoot() did not return custom root", fw)
+		}
+		deviceCert, slotCert := fetchCerts(t, customCard)
+		verifyChain(t, customRoot, deviceCert, slotCert)
+		if deviceCert.SignatureAlgorithm != x509.ECDSAWithSHA256 {
+			t.Errorf("firmware %v: 5FFF01 signature algorithm = %v, want ECDSA-SHA256", fw, deviceCert.SignatureAlgorithm)
+		}
 	}
-	deviceCert, slotCert := fetchCerts(t, customCard)
-	verifyChain(t, customRoot, deviceCert, slotCert)
 }
 
 // TestPCSCProfileLinuxPCSCLite verifies Linux pcsc-lite reader naming,

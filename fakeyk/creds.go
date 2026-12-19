@@ -9,15 +9,18 @@ import (
 // tries, gated on Firmware.setPINRetries.
 //
 // Hardware (C.set_pin_retries) was measured with no data, 4 PIN and 5 PUK
-// tries, and both the management key and the PIN authenticated: the PIN and
-// PUK revert to their factory values with the new retry limits, which VERIFY
-// and CHANGE REFERENCE DATA then report. The fake accepts any counts that fit
-// the 4-bit retry counter of SW 63Cx (1 through 15). Zero or larger counts,
-// command data, missing authentication, and later GET METADATA of the PIN or
-// PUK fail closed.
+// tries, and both the management key and the PIN authenticated (on 5.7.4
+// FIPS, with all three credentials changed). Where it is supported, the PIN
+// and PUK revert to their factory values with the new retry limits, which
+// VERIFY and CHANGE REFERENCE DATA then report; where it is denied, it returns
+// SW 6985 and changes nothing. The fake accepts any counts that fit the 4-bit
+// retry counter of SW 63Cx (1 through 15). Zero or larger counts, command
+// data, missing authentication, any factory credential under
+// Firmware.fipsApprovedGate, and later GET METADATA of the PIN or PUK fail
+// closed.
 func (c *Card) setPINRetries(p1, p2 byte, data []byte) ([]byte, uint16, error) {
 	switch c.fw.setPINRetries {
-	case featureSupported:
+	case featureSupported, featureDenied:
 	case featureUnsupported:
 		return nil, swInsNotSupported, nil
 	default:
@@ -30,6 +33,11 @@ func (c *Card) setPINRetries(p1, p2 byte, data []byte) ([]byte, uint16, error) {
 		return nil, 0, notModeled("SET PIN RETRIES without both management key and PIN verification")
 	case p1 == 0 || p2 == 0 || p1 > 15 || p2 > 15:
 		return nil, 0, notModeled("SET PIN RETRIES with counts %d, %d", p1, p2)
+	case !c.fipsApproved():
+		return nil, 0, notModeled("SET PIN RETRIES with factory credentials on firmware %v", c.fw)
+	}
+	if c.fw.setPINRetries == featureDenied {
+		return nil, swConditionsNotMet, nil
 	}
 	c.pin, c.puk = defaultPIN, defaultPUK
 	c.pinMaxTries, c.pinTries = int(p1), int(p1)

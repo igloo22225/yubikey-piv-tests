@@ -35,8 +35,15 @@ var (
 // certificate.
 const objAttestationCert uint32 = 0x5fff01
 
+// attestContainerTail follows the certificate TLV (70) in the device
+// attestation certificate object of firmware that stores the full container,
+// as measured on 5.7.4 FIPS hardware: an uncompressed certificate info TLV
+// (71 01 00) and an empty error detection code TLV (FE 00).
+var attestContainerTail = []byte{0x71, 0x01, 0x00, 0xfe, 0x00}
+
 // readDeviceAttestCert returns the device attestation certificate and the raw
-// object value it was read from, which must be a single certificate TLV (70).
+// object value it was read from: the certificate TLV (70), alone or followed
+// by attestContainerTail.
 func readDeviceAttestCert(t *testing.T, yk *pivtest.Conn) (*x509.Certificate, []byte) {
 	t.Helper()
 	obj, err := yk.GetObject(objAttestationCert)
@@ -44,8 +51,12 @@ func readDeviceAttestCert(t *testing.T, yk *pivtest.Conn) (*x509.Certificate, []
 		t.Fatalf("GetObject(%06x): %v", objAttestationCert, err)
 	}
 	tlvs, err := pivtest.ParseTLVs(obj)
-	if err != nil || len(tlvs) != 1 || tlvs[0].Tag != 0x70 {
-		t.Fatalf("GetObject(%06x) = %x (%v), want a single 70 TLV", objAttestationCert, obj, err)
+	if err != nil || len(tlvs) == 0 || tlvs[0].Tag != 0x70 {
+		t.Fatalf("GetObject(%06x) = %x (%v), want a certificate TLV (70) first", objAttestationCert, obj, err)
+	}
+	certTLV := pivtest.EncodeTLV(0x70, tlvs[0].Value)
+	if !bytes.Equal(obj, certTLV) && !bytes.Equal(obj, slices.Concat(certTLV, attestContainerTail)) {
+		t.Fatalf("GetObject(%06x) = %x, want a certificate TLV (70), alone or followed by % x", objAttestationCert, obj, attestContainerTail)
 	}
 	cert, err := x509.ParseCertificate(tlvs[0].Value)
 	if err != nil {
@@ -53,6 +64,35 @@ func readDeviceAttestCert(t *testing.T, yk *pivtest.Conn) (*x509.Certificate, []
 	}
 	return cert, obj
 }
+
+// certSignatureAlgorithms returns the DER of the signature algorithm
+// identifiers of cert: the one in its TBSCertificate and the outer one.
+func certSignatureAlgorithms(t *testing.T, cert *x509.Certificate) (tbs, outer []byte) {
+	t.Helper()
+	var c struct {
+		TBSCertificate     asn1.RawValue
+		SignatureAlgorithm asn1.RawValue
+	}
+	if _, err := asn1.Unmarshal(cert.Raw, &c); err != nil {
+		t.Fatalf("parsing the certificate: %v", err)
+	}
+	var tbsCert struct {
+		Version   int `asn1:"optional,explicit,default:0,tag:0"`
+		Serial    asn1.RawValue
+		Signature asn1.RawValue
+	}
+	if _, err := asn1.Unmarshal(cert.RawTBSCertificate, &tbsCert); err != nil {
+		t.Fatalf("parsing the TBSCertificate: %v", err)
+	}
+	return tbsCert.Signature.FullBytes, c.SignatureAlgorithm.FullBytes
+}
+
+// sha256WithRSAEncryption algorithm identifiers, with and without the NULL
+// parameters.
+var (
+	algSHA256WithRSA       = []byte{0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b, 0x05, 0x00}
+	algSHA256WithRSANoNULL = []byte{0x30, 0x0b, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b}
+)
 
 // TestGenerateDefaultPolicies checks the PIN and touch policies a key gets
 // when GENERATE ASYMMETRIC KEY PAIR omits both policy tags, and that
@@ -212,14 +252,42 @@ type attestationProfile struct {
 	formFactor []byte // 1.3.6.1.4.1.41482.3.9 on slot certificates, nil if absent
 	fipsMode   []byte // 1.3.6.1.4.1.41482.3.10 on 5FFF01, nil if absent
 	ca         bool   // 5FFF01 has a critical BasicConstraints CA:TRUE, pathlen:0
+	// fullContainer reports whether 5FFF01 follows the certificate TLV with
+	// attestContainerTail.
+	fullContainer bool
+	// device is the 5FFF01 certificate measured on hardware, or nil.
+	device *attestationDevice
+}
+
+// attestationDevice describes a device attestation certificate (5FFF01) as
+// measured on hardware (testdata/hardware, A.attestation_certificate).
+type attestationDevice struct {
+	subject, issuer     string // common names; the issuer names the default CA
+	notBefore, notAfter time.Time
+	derBytes            int    // DER length when signed by the default CA
+	sigAlg              []byte // signature algorithm identifier, with the default CA
 }
 
 var attestationProfiles = map[*fakeyk.Firmware]attestationProfile{
 	fakeyk.Firmware437:     {version: []byte{4, 3, 7}},
 	fakeyk.Firmware543FIPS: {version: []byte{5, 4, 3}, formFactor: []byte{0x84}, fipsMode: []byte{0x02, 0x01, 0x07}, ca: true},
 	fakeyk.Firmware571:     {version: []byte{5, 7, 1}, formFactor: []byte{0x05}, ca: true},
-	fakeyk.Firmware574:     {version: []byte{5, 7, 4}, formFactor: []byte{0x03}, ca: true},
-	fakeyk.Firmware574FIPS: {version: []byte{5, 7, 4}, formFactor: []byte{0x84}, fipsMode: []byte{0x02, 0x01, 0x08}, ca: true},
+	fakeyk.Firmware574: {version: []byte{5, 7, 4}, formFactor: []byte{0x03}, ca: true, device: &attestationDevice{
+		subject:   "YubiKey PIV Attestation",
+		issuer:    "Yubico PIV Attestation B 1",
+		notBefore: time.Date(2024, 12, 1, 0, 0, 0, 0, time.UTC),
+		notAfter:  time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
+		derBytes:  761,
+		sigAlg:    algSHA256WithRSA,
+	}},
+	fakeyk.Firmware574FIPS: {version: []byte{5, 7, 4}, formFactor: []byte{0x84}, fipsMode: []byte{0x02, 0x01, 0x08}, ca: true, fullContainer: true, device: &attestationDevice{
+		subject:   "Yubico PIV Attestation",
+		issuer:    "Yubico PIV Attestation B 1",
+		notBefore: time.Date(2024, 12, 1, 0, 0, 0, 0, time.UTC),
+		notAfter:  time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
+		derBytes:  775,
+		sigAlg:    algSHA256WithRSANoNULL,
+	}},
 	// Pre-release firmware reports version 0.0.1 from its applets.
 	fakeyk.Firmware600Beta: {version: []byte{0, 0, 1}, formFactor: []byte{0x05}, ca: true},
 }
@@ -261,23 +329,49 @@ func TestAttestExtensionsAndChain(t *testing.T) {
 			if card.AttestationRoot() == nil {
 				t.Fatal("AttestationRoot() = nil")
 			}
-			testAttestExtensionsAndChain(t, card, want)
+			testAttestExtensionsAndChain(t, card, want, true)
 		})
 		t.Run(fw.String()+"/CustomCA", func(t *testing.T) {
 			card := fakeyk.NewTest(t, fw, 12345678, fakeyk.WithAttestationCA(root, rootKey))
 			if !card.AttestationRoot().Equal(root) {
 				t.Fatal("AttestationRoot() is not the custom root")
 			}
-			testAttestExtensionsAndChain(t, card, want)
+			testAttestExtensionsAndChain(t, card, want, false)
 		})
 	}
 }
 
-func testAttestExtensionsAndChain(t *testing.T, card *fakeyk.Card, want attestationProfile) {
+func testAttestExtensionsAndChain(t *testing.T, card *fakeyk.Card, want attestationProfile, defaultCA bool) {
 	yk := targetForCard(t, card).open(t)
 	setCredentials(t, yk)
 
-	devCert, _ := readDeviceAttestCert(t, yk)
+	devCert, obj := readDeviceAttestCert(t, yk)
+	wantObj := pivtest.EncodeTLV(0x70, devCert.Raw)
+	if want.fullContainer {
+		wantObj = append(wantObj, attestContainerTail...)
+	}
+	if !bytes.Equal(obj, wantObj) {
+		t.Errorf("5FFF01 = %x, want %x", obj, wantObj)
+	}
+	if d := want.device; d != nil {
+		if cn := devCert.Subject.CommonName; cn != d.subject {
+			t.Errorf("5FFF01 subject = %q, want %q", cn, d.subject)
+		}
+		if !devCert.NotBefore.Equal(d.notBefore) || !devCert.NotAfter.Equal(d.notAfter) {
+			t.Errorf("5FFF01 validity = %v to %v, want %v to %v", devCert.NotBefore, devCert.NotAfter, d.notBefore, d.notAfter)
+		}
+		if defaultCA {
+			if cn := devCert.Issuer.CommonName; cn != d.issuer {
+				t.Errorf("5FFF01 issuer = %q, want %q", cn, d.issuer)
+			}
+			if len(devCert.Raw) != d.derBytes {
+				t.Errorf("5FFF01 certificate = %d bytes of DER, want %d", len(devCert.Raw), d.derBytes)
+			}
+			if tbs, outer := certSignatureAlgorithms(t, devCert); !bytes.Equal(tbs, d.sigAlg) || !bytes.Equal(outer, d.sigAlg) {
+				t.Errorf("5FFF01 signature algorithms = %x (TBSCertificate) and %x, want %x", tbs, outer, d.sigAlg)
+			}
+		}
+	}
 
 	if _, sw, err := yk.Transmit([]byte{0x00, pivtest.InsAttest, pivtest.SlotKeyManagement, 0x00, 0x00}); err != nil || sw != pivtest.SWIncorrectData {
 		t.Errorf("ATTEST(9d) on an empty slot = %04x, %v, want SW 6A80", sw, err)
@@ -300,6 +394,10 @@ func testAttestExtensionsAndChain(t *testing.T, card *fakeyk.Card, want attestat
 	}
 	if !bytes.Equal(slotCert.RawIssuer, devCert.RawSubject) {
 		t.Errorf("slot certificate issuer = %q, want 5FFF01 subject %q", slotCert.Issuer, devCert.Subject)
+	}
+	if !slotCert.NotBefore.Equal(devCert.NotBefore) || !slotCert.NotAfter.Equal(devCert.NotAfter) {
+		t.Errorf("slot certificate validity = %v to %v, want the 5FFF01 validity %v to %v",
+			slotCert.NotBefore, slotCert.NotAfter, devCert.NotBefore, devCert.NotAfter)
 	}
 	// CheckSignature skips the CA constraint enforced by CheckSignatureFrom,
 	// which 5FFF01 does not satisfy on firmware without an attestation CA.
