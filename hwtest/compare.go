@@ -13,7 +13,7 @@ import (
 	"strings"
 	"sync"
 
-	"filippo.io/yubikey-agent/internal/piv"
+	"github.com/igloo22225/yubikey-piv-tests/smartcard"
 )
 
 // Exchanges records the command and response APDUs sent to a card.
@@ -29,16 +29,16 @@ type exchange struct {
 
 // Record wraps b so that every transmitted APDU and response is recorded in x
 // without altering them.
-func (x *Exchanges) Record(b piv.Backend) piv.Backend {
+func (x *Exchanges) Record(b smartcard.Backend) smartcard.Backend {
 	return &recorder{Backend: b, x: x}
 }
 
 type recorder struct {
-	piv.Backend
+	smartcard.Backend
 	x *Exchanges
 }
 
-func (r *recorder) Connect(reader string, mode piv.ShareMode) (piv.Conn, error) {
+func (r *recorder) Connect(reader string, mode smartcard.ShareMode) (smartcard.Conn, error) {
 	c, err := r.Backend.Connect(reader, mode)
 	if err != nil {
 		return nil, err
@@ -47,7 +47,7 @@ func (r *recorder) Connect(reader string, mode piv.ShareMode) (piv.Conn, error) 
 }
 
 type recorderConn struct {
-	piv.Conn
+	smartcard.Conn
 	x *Exchanges
 }
 
@@ -59,9 +59,32 @@ func (c *recorderConn) Transmit(cmd []byte) ([]byte, error) {
 	return resp, err
 }
 
+type compareConfig struct {
+	differingTags map[byte][]int
+}
+
+// CompareOption configures [Compare].
+type CompareOption func(*compareConfig)
+
+// WithDifferingTags adds BER-TLV tags whose values may legitimately vary
+// between two cards in the same state for PIV instruction ins.
+func WithDifferingTags(ins byte, tags ...int) CompareOption {
+	return func(cfg *compareConfig) {
+		if len(tags) == 0 {
+			return
+		}
+		if cfg.differingTags == nil {
+			cfg.differingTags = make(map[byte][]int)
+		}
+		cfg.differingTags[ins] = append(cfg.differingTags[ins], tags...)
+	}
+}
+
 // Compare checks that a fake YubiKey behaved identically to a real YubiKey
 // given the APDU exchanges from running the same code against both from the
-// same initial state.
+// same initial state. Optional [CompareOption] values such as
+// [WithDifferingTags] can customize the comparison without mutating global
+// state.
 //
 // Both cards must receive the same instructions in the same order and return
 // the same status words and response payloads, with three exceptions:
@@ -78,10 +101,14 @@ func (c *recorderConn) Transmit(cmd []byte) ([]byte, error) {
 // Chained commands and chunked responses (0x61xx + GET RESPONSE) are
 // reassembled before comparison, so differing chunk sizes do not cause
 // mismatches.
-func Compare(key, fake *Exchanges) error {
+func Compare(key, fake *Exchanges, opts ...CompareOption) error {
+	var cfg compareConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
 	k, f := key.whole(), fake.whole()
 	for i := range min(len(k), len(f)) {
-		if err := compare(k[i], f[i]); err != nil {
+		if err := compare(k[i], f[i], cfg.differingTags); err != nil {
 			return fmt.Errorf("command %d: %w", i+1, err)
 		}
 	}
@@ -94,18 +121,28 @@ func Compare(key, fake *Exchanges) error {
 // whole is a logical command/response exchange after reassembling chained
 // commands and GET RESPONSE continuations.
 type whole struct {
-	header []byte // CLA, INS, P1, P2
-	data   []byte // reassembled response payload
-	status uint16
-	err    error
+	header    []byte // CLA, INS, P1, P2
+	data      []byte // reassembled response payload
+	status    uint16
+	err       error
+	app       applet
+	sawSelect bool
 }
 
 func (x *Exchanges) whole() []whole {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	var out []whole
+	app := appletUnknown
+	sawSelect := false
+	var pendingSelect []byte
 	for _, e := range x.list {
-		w := whole{header: e.cmd[:min(len(e.cmd), 4)], err: e.err}
+		w := whole{
+			header:    e.cmd[:min(len(e.cmd), 4)],
+			err:       e.err,
+			app:       app,
+			sawSelect: sawSelect,
+		}
 		if e.err == nil {
 			if len(e.resp) < 2 {
 				w.err = fmt.Errorf("response of %d bytes", len(e.resp))
@@ -117,6 +154,7 @@ func (x *Exchanges) whole() []whole {
 		c, ok := parseCommand(e.cmd)
 		switch {
 		case !ok || w.err != nil:
+			pendingSelect = nil
 		case c.cla&0x10 != 0 && w.status == 0x9000:
 			// Command chaining: more chunks follow.
 			continue
@@ -125,14 +163,32 @@ func (x *Exchanges) whole() []whole {
 			last := &out[len(out)-1]
 			last.data = slices.Concat(last.data, w.data)
 			last.status = w.status
+			if pendingSelect != nil && last.status>>8 != 0x61 {
+				if last.status == 0x9000 {
+					app = selectedApplet(pendingSelect)
+					sawSelect = true
+				}
+				pendingSelect = nil
+			}
 			continue
+		default:
+			pendingSelect = nil
+			if c.isSelect() {
+				switch {
+				case w.status == 0x9000:
+					app = selectedApplet(c.data)
+					sawSelect = true
+				case w.status>>8 == 0x61:
+					pendingSelect = c.data
+				}
+			}
 		}
 		out = append(out, w)
 	}
 	return out
 }
 
-func compare(key, fake whole) error {
+func compare(key, fake whole, extra map[byte][]int) error {
 	if !bytes.Equal(key.header, fake.header) {
 		return fmt.Errorf("the key got % x, and the fake got % x", key.header, fake.header)
 	}
@@ -148,17 +204,20 @@ func compare(key, fake whole) error {
 		return fmt.Errorf("% x: the key answered %04x, and the fake %04x", key.header, key.status, fake.status)
 	}
 	k, f := fmt.Sprintf("%x", key.data), fmt.Sprintf("%x", fake.data)
-	tags, ok := differing[key.header[1]]
+	isPIV := key.app == appletPIV || !key.sawSelect
+	isMgmt := key.app == appletManagement || !key.sawSelect
 	switch {
-	case key.status != 0x9000:
-	case key.header[1] == insAttest:
+	case key.status != 0x9000 || len(key.header) < 2:
+	case isPIV && key.header[1] == insAttest:
 		k, f = extensions(key.data), extensions(fake.data)
-	case key.header[1] == insReadConfig:
+	case isMgmt && key.header[1] == insReadConfig:
 		if len(key.data) > 0 && len(fake.data) > 0 && within(key.data[1:], fake.data[1:]) {
 			return nil
 		}
-	case ok:
-		k, f = outline(key.data, tags), outline(fake.data, tags)
+	case isPIV:
+		if tags := slices.Concat(differing[key.header[1]], extra[key.header[1]]); len(tags) > 0 {
+			k, f = outline(key.data, tags), outline(fake.data, tags)
+		}
 	}
 	if k != f {
 		return fmt.Errorf("% x: the key answered\n\t%s\nand the fake\n\t%s", key.header, k, f)
@@ -169,10 +228,10 @@ func compare(key, fake whole) error {
 // differing maps PIV instructions to BER-TLV tags whose values legitimately
 // vary between two cards in the same state (keys, nonces, signatures, etc.).
 var differing = map[byte][]int{
-	insGenerate:     {0x81, 0x86, 0x87}, // RSA modulus, EC or Ed25519 public key, ML-DSA public key
-	insAuthenticate: {0x80, 0x81, 0x82}, // witness, challenge, response/signature
-	insGetData:      {0x53},             // stored data object
-	insGetMetadata:  {0x04},             // public key
+	insGenerate:     {0x81, 0x86, 0x87, 0x88}, // RSA modulus, EC/Ed25519, ML-DSA, or ML-KEM public key
+	insAuthenticate: {0x80, 0x81, 0x82},       // witness, challenge, response/signature
+	insGetData:      {0x53},                   // stored data object
+	insGetMetadata:  {0x04},                   // public key
 }
 
 // outline formats BER-TLV data as a human-readable structural summary,

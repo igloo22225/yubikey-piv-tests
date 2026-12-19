@@ -16,7 +16,7 @@
 //
 //  1. Startup gate: before any test runs, every connected USB YubiKey and
 //     smart card reader must match an allowlisted test key serial number, and
-//     no yubikey-agent process may be running.
+//     no configured conflicting process may be running.
 //  2. Per-connection APDU guard: every connection starts read-only and blocks
 //     all mutating commands until the card returns the expected serial number
 //     on that connection.
@@ -24,9 +24,10 @@
 //     against the allowlist immediately before wiping it.
 //
 // Between test runs, test keys are kept in an idle state: PIV reset, PIN and
-// PUK set to [PIN], and the default management key. [Main] restores used keys
-// to this state if all tests pass; on failure it leaves them untouched and logs
-// the last observed PIN, PUK, and management key for debugging.
+// PUK set to [Config.IdlePIN] (defaulting to [PIN]), and the default management
+// key. [Main] restores used keys to this state if all tests pass; on failure it
+// leaves them untouched and logs the last observed PIN, PUK, and management key
+// for debugging.
 //
 // Tests can also record APDU exchanges against both a real key and a fake key
 // and verify equivalence with [Compare].
@@ -38,22 +39,25 @@ import (
 	"fmt"
 	"slices"
 
-	"filippo.io/yubikey-agent/internal/piv"
+	"github.com/igloo22225/yubikey-piv-tests/smartcard"
 )
 
-// guard wraps a [piv.Backend] to block mutating commands until a card's serial
-// number is verified.
+// guard wraps a [smartcard.Backend] to block mutating commands until a card's
+// serial number is verified.
 //
 // Each connection starts read-only: only commands known to leave card state
 // unchanged are forwarded, and everything else is rejected before reaching the
 // card. Once the card responds to a serial-number command with the expected
-// serial, writes are unlocked on that connection. (The guard passively watches
-// APDUs and never sends commands of its own.)
+// serial, writes are unlocked on that connection. Even then, the guard blocks
+// irreversible changes to factory state: PIV PUT DATA to object 0x5fff01,
+// GENERATE, IMPORT, MOVE, or DELETE on attestation slot 0xf9, and Management
+// WRITE CONFIG. The guard passively watches APDUs and never sends commands
+// of its own.
 //
 // If the card returns a different serial number, the connection is permanently
 // poisoned and rejects all subsequent commands.
 type guard struct {
-	b piv.Backend
+	b smartcard.Backend
 
 	// reader restricts access to a single reader name, or allows all readers if empty.
 	reader string
@@ -78,7 +82,7 @@ func (g *guard) Readers() ([]string, error) {
 	return nil, nil
 }
 
-func (g *guard) Connect(reader string, mode piv.ShareMode) (piv.Conn, error) {
+func (g *guard) Connect(reader string, mode smartcard.ShareMode) (smartcard.Conn, error) {
 	if g.reader != "" && reader != g.reader {
 		return nil, fmt.Errorf("hwtest: reader %q is not the reader of test key %d", reader, g.serial)
 	}
@@ -90,13 +94,17 @@ func (g *guard) Connect(reader string, mode piv.ShareMode) (piv.Conn, error) {
 }
 
 type guardConn struct {
-	piv.Conn
+	smartcard.Conn
 	serial uint32
 	creds  *credentials
 
 	applet   applet
 	verified bool
 	refused  error
+
+	// Track PUT DATA chains per connection by the accepted command header
+	// without the chaining bit. A different channel or P1/P2 starts a new command.
+	putDataChain [4]byte
 }
 
 type applet int
@@ -135,13 +143,17 @@ const (
 	insGenerate         = 0x47
 	insAuthenticate     = 0x87
 	insGetData          = 0xcb
+	insPutData          = 0xdb
+	insMoveKey          = 0xf6
 	insGetMetadata      = 0xf7
 	insGetSerial        = 0xf8
 	insAttest           = 0xf9
 	insReset            = 0xfb
 	insGetVersion       = 0xfd
+	insImportKey        = 0xfe
 	insSetManagementKey = 0xff
 	insOTPStatus        = 0x01
+	insWriteConfig      = 0x1c
 	insReadConfig       = 0x1d
 )
 
@@ -229,6 +241,40 @@ func (c command) readOnly(app applet) bool {
 	return false
 }
 
+// putDataTargetsAttestation checks the leading 0x5c BER-TLV object selector.
+// Reject invalid lengths and require the whole selector in the first chunk.
+func putDataTargetsAttestation(data []byte, chained bool) (blocked, incomplete bool) {
+	if len(data) == 0 {
+		return false, chained
+	}
+	if data[0] != 0x5c {
+		return false, false
+	}
+	if len(data) < 2 {
+		return false, chained
+	}
+	n := uint32(data[1])
+	data = data[2:]
+	if n >= 0x80 {
+		width := int(n & 0x7f)
+		if width == 0 || width > 4 {
+			return false, true
+		}
+		if len(data) < width {
+			return false, chained
+		}
+		n = 0
+		for _, b := range data[:width] {
+			n = n<<8 | uint32(b)
+		}
+		data = data[width:]
+	}
+	if n > uint32(len(data)) {
+		return false, chained
+	}
+	return bytes.Equal(data[:n], []byte{0x5f, 0xff, 0x01}), false
+}
+
 func (g *guardConn) Transmit(cmd []byte) ([]byte, error) {
 	if g.refused != nil {
 		return nil, g.refused
@@ -245,11 +291,40 @@ func (g *guardConn) Transmit(cmd []byte) ([]byte, error) {
 			"the card has not shown serial number %d on this connection yet", c.ins, g.serial)
 	}
 
+	// A failed SELECT can leave the previous applet selected on the card,
+	// so never rely on g.applet to rule out irreversible commands.
+	putData := c.ins == insPutData
+	header := [4]byte{c.cla &^ 0x10, c.ins, c.p1, c.p2}
+	continuation := header == g.putDataChain
+	g.putDataChain = [4]byte{}
+	switch {
+	case putData && !continuation:
+		// Subsequent chunks contain arbitrary object data.
+		blocked, incomplete := putDataTargetsAttestation(c.data, c.cla&0x10 != 0)
+		if incomplete {
+			return nil, errors.New("hwtest: not sending PUT DATA with a split or invalid object selector")
+		}
+		if blocked {
+			return nil, errors.New("hwtest: not sending PUT DATA to the attestation certificate object")
+		}
+	case c.ins == insImportKey && c.p2 == 0xf9:
+		return nil, errors.New("hwtest: not sending IMPORT KEY to the attestation slot")
+	case c.ins == insGenerate && c.p2 == 0xf9:
+		return nil, errors.New("hwtest: not sending GENERATE to the attestation slot")
+	case c.ins == insMoveKey && (c.p1 == 0xf9 || c.p2 == 0xf9):
+		return nil, errors.New("hwtest: not sending MOVE or DELETE KEY involving the attestation slot")
+	case c.ins == insWriteConfig:
+		return nil, errors.New("hwtest: not sending Management WRITE CONFIG")
+	}
+
 	resp, err := g.Conn.Transmit(cmd)
 	if err != nil {
 		return nil, err
 	}
 	ok = len(resp) >= 2 && resp[len(resp)-2] == 0x90 && resp[len(resp)-1] == 0x00
+	if ok && putData && c.cla&0x10 != 0 {
+		g.putDataChain = header
+	}
 	if ok && g.applet == appletPIV && g.creds != nil {
 		g.creds.update(c)
 	}

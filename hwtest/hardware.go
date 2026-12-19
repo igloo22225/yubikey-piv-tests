@@ -18,39 +18,31 @@ import (
 	"strings"
 	"testing"
 
-	"filippo.io/yubikey-agent/internal/piv"
+	"github.com/igloo22225/yubikey-piv-tests/smartcard"
+	"github.com/igloo22225/yubikey-piv-tests/smartcard/pcsc"
 )
-
-// testKeys lists the serial numbers of dedicated hardware YubiKeys that tests
-// are allowed to wipe.
-var testKeys = []uint32{
-	6645644,  // YubiKey 4, firmware 4.3.7
-	17182111, // YubiKey 5C Nano FIPS, firmware 5.4.3 FIPS
-	28457390, // YubiKey 5Ci, firmware 5.7.1
-	38156630, // YubiKey 5C Nano FIPS, firmware 5.7.4 FIPS
-	60001279, // YubiKey 5 NFC, firmware 6.0.0 beta 1
-}
 
 // keys holds the connected test keys verified by Main.
 var keys []*Key
 
-// Main validates the connected hardware keys, runs m, and exits. Call it from
-// TestMain in packages with hardware tests.
+// Main validates the connected hardware keys according to cfg, runs m, and
+// exits. Call it from TestMain in packages with hardware tests.
 //
-// If any connected YubiKey is not in the test allowlist, cannot be identified,
-// or yubikey-agent is running, Main aborts without running any tests.
+// If cfg.AllowedSerials is empty, any connected YubiKey is not in the allowlist
+// or cannot be identified, any process in cfg.ConflictingProcesses is running,
+// or cfg.PreFlight fails, Main aborts without running any tests.
 //
 // After the tests finish, Main resets any used keys to the idle state (PIV
-// reset, PIN and PUK set to [PIN], default management key) if all tests passed.
-// On failure, keys are left as-is and their last observed credentials are
-// printed to stderr.
-func Main(m *testing.M) {
-	os.Exit(run(m))
+// reset, PIN and PUK set to cfg.IdlePIN or [PIN], default management key) if
+// all tests passed. On failure, keys are left as-is and their last observed
+// credentials are printed to stderr.
+func Main(m *testing.M, cfg Config) {
+	os.Exit(run(m, cfg))
 }
 
-func run(m *testing.M) int {
+func run(m *testing.M, cfg Config) int {
 	var err error
-	keys, err = gate()
+	keys, err = gate(cfg)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		fmt.Fprintln(os.Stderr, "hwtest: not running any test")
@@ -76,16 +68,28 @@ func Keys(t testing.TB) []*Key {
 }
 
 // gate verifies that only allowlisted test keys are connected and no
-// yubikey-agent is running, then returns the discovered keys.
-func gate() ([]*Key, error) {
-	if err := agentNotRunning(); err != nil {
+// conflicting process is running, then returns the discovered keys.
+func gate(cfg Config) ([]*Key, error) {
+	if len(cfg.AllowedSerials) == 0 {
+		return nil, errors.New("hwtest: no allowed test key serials configured")
+	}
+	if err := CheckNoConflictingProcesses(cfg.ConflictingProcesses); err != nil {
 		return nil, err
+	}
+	if cfg.PreFlight != nil {
+		if err := cfg.PreFlight(); err != nil {
+			return nil, err
+		}
+	}
+	var backend smartcard.Backend = cfg.PCSC
+	if backend == nil {
+		backend = pcsc.Backend()
 	}
 	usb, err := usbYubiKeys()
 	if err != nil {
 		return nil, err
 	}
-	keys, err := enumerate(piv.PCSC(), testKeys)
+	keys, err := enumerate(backend, cfg.AllowedSerials, cfg.IdlePIN)
 	if err != nil {
 		return nil, err
 	}
@@ -95,21 +99,10 @@ func gate() ([]*Key, error) {
 	if len(keys) != usb {
 		return nil, fmt.Errorf("hwtest: %d YubiKeys are connected over USB, and only %d are test keys with a smart card reader", usb, len(keys))
 	}
-	return keys, nil
-}
-
-// agentNotRunning returns an error if a yubikey-agent process is running, as
-// it could claim a test key between tests or hold a non-test key open.
-func agentNotRunning() error {
-	err := exec.Command("pgrep", "-x", "yubikey-agent").Run()
-	var exitErr *exec.ExitError
-	switch {
-	case err == nil:
-		return errors.New("hwtest: a yubikey-agent process is running, stop it first")
-	case errors.As(err, &exitErr) && exitErr.ExitCode() == 1:
-		return nil
+	if err := validateIdlePIN(cfg.IdlePIN, keys); err != nil {
+		return nil, err
 	}
-	return fmt.Errorf("hwtest: looking for a yubikey-agent process: %w", err)
+	return keys, nil
 }
 
 // usbYubiKeys counts connected USB devices with Yubico's vendor ID (0x1050),

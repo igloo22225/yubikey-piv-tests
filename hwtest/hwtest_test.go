@@ -7,28 +7,22 @@ package hwtest
 
 import (
 	"bytes"
-	"crypto"
-	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
-	"filippo.io/yubikey-agent/internal/fakeyk"
-	"filippo.io/yubikey-agent/internal/piv"
+	"github.com/igloo22225/yubikey-piv-tests/fakeyk"
+	"github.com/igloo22225/yubikey-piv-tests/internal/pivtest"
+	"github.com/igloo22225/yubikey-piv-tests/smartcard"
 )
 
 const (
 	testKey  = 11111111
 	otherKey = 22222222
 )
-
-var testSlotKey = piv.Key{
-	Algorithm:   piv.AlgorithmEC256,
-	PINPolicy:   piv.PINPolicyNever,
-	TouchPolicy: piv.TouchPolicyNever,
-}
 
 func eachFirmware(t *testing.T, f func(t *testing.T, fw *fakeyk.Firmware)) {
 	for _, fw := range fakeyk.Firmwares() {
@@ -41,102 +35,189 @@ func isFIPS57(fw *fakeyk.Firmware) bool {
 	return fw.FIPS() && (v.Major > 5 || v.Major == 5 && v.Minor >= 7)
 }
 
-// open connects to the sole card exposed by b and registers cleanup.
-func open(t *testing.T, b piv.Backend) *piv.YubiKey {
+// openConn connects exclusively to the sole card exposed by b, selects PIV,
+// and registers cleanup.
+func openConn(t *testing.T, b smartcard.Backend) *pivtest.Conn {
 	t.Helper()
-	client := &piv.Client{Backend: b}
-	readers, err := client.Cards()
+	readers, err := b.Readers()
 	if err != nil || len(readers) != 1 {
-		t.Fatalf("Cards() = %q, %v", readers, err)
+		t.Fatalf("Readers() = %q, %v", readers, err)
 	}
-	yk, err := client.Open(readers[0])
+	c, err := pivtest.Open(b, readers[0], smartcard.Exclusive, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { yk.Close() })
-	return yk
+	t.Cleanup(func() { _ = c.Close(smartcard.LeaveCard) })
+	return c
 }
 
 // untouched fails the test if card has been modified from factory defaults.
 func untouched(t *testing.T, card *fakeyk.Card) {
 	t.Helper()
-	yk := open(t, fakeyk.NewBackend(card))
-	defer yk.Close()
-	if n, err := yk.Retries(); err != nil || n != 3 {
+	c := openConn(t, fakeyk.NewBackend(card))
+	defer c.Close(smartcard.LeaveCard)
+	if n, err := c.Retries(); err != nil || n != 3 {
 		t.Errorf("the card has %d PIN tries left (%v), want 3", n, err)
 	}
-	if err := yk.VerifyPIN(piv.DefaultPIN); err != nil {
+	if err := c.VerifyPIN(pivtest.DefaultPIN); err != nil {
 		t.Errorf("the card doesn't have the default PIN: %v", err)
 	}
-	checkDefaultPUK(t, yk)
+	checkDefaultPUK(t, c)
 }
 
-func checkDefaultPUK(t *testing.T, yk *piv.YubiKey) {
+func checkDefaultPUK(t *testing.T, c *pivtest.Conn) {
 	t.Helper()
 	// Newer FIPS keys won't let us set the PUK to its factory default.
-	if isDef, err := yk.PUKDefault(); errors.Is(err, errors.ErrUnsupported) {
-		if err := yk.SetPUK(piv.DefaultPUK, piv.DefaultPUK); err != nil {
+	if m, err := c.PINMetadata(pivtest.KeyPUK); errors.Is(err, errors.ErrUnsupported) {
+		if err := c.ChangePUK(pivtest.DefaultPUK, pivtest.DefaultPUK); err != nil {
 			t.Errorf("the card doesn't have the default PUK: %v", err)
 		}
-	} else if err != nil || !isDef {
-		t.Errorf("PUKDefault() = %v, %v, want true, nil", isDef, err)
+	} else if err != nil || !m.Default {
+		t.Errorf("PINMetadata(PUK) = %+v, %v, want Default=true, nil", m, err)
 	}
 }
 
 func TestGuard(t *testing.T) {
 	eachFirmware(t, func(t *testing.T, fw *fakeyk.Firmware) {
 		card := fakeyk.NewTest(t, fw, testKey)
-		yk := open(t, &guard{b: fakeyk.NewBackend(card), serial: testKey})
+		c := openConn(t, &guard{b: fakeyk.NewBackend(card), serial: testKey})
 
 		// Before reading the serial number, read-only commands succeed.
-		if n, err := yk.Retries(); err != nil || n != 3 {
+		if n, err := c.Retries(); err != nil || n != 3 {
 			t.Errorf("Retries() = %d, %v", n, err)
 		}
-		if _, err := yk.Certificate(piv.SlotAuthentication); !errors.Is(err, piv.ErrNotFound) {
-			t.Errorf("Certificate() of an empty slot: %v", err)
+		if _, err := c.GetObject(pivtest.SlotObjectID(pivtest.SlotAuthentication)); !errors.Is(err, pivtest.ErrNotFound) {
+			t.Errorf("GetObject(9a) of an empty slot: %v", err)
 		}
 		// Mutating or retry-consuming commands must be blocked.
-		if err := yk.VerifyPIN("000000"); err == nil || !strings.Contains(err.Error(), "not sending") {
+		if err := c.VerifyPIN("000000"); err == nil || !strings.Contains(err.Error(), "not sending") {
 			t.Errorf("VerifyPIN before the serial number: %v", err)
 		}
-		if err := yk.Reset(); err == nil || !strings.Contains(err.Error(), "not sending") {
+		if err := c.Reset(); err == nil || !strings.Contains(err.Error(), "not sending") {
 			t.Errorf("Reset before the serial number: %v", err)
 		}
-		if _, err := yk.GenerateKey(piv.DefaultManagementKey, piv.SlotAuthentication, testSlotKey); err == nil {
+		if _, err := c.GenerateKey(pivtest.DefaultMgmtKey, pivtest.SlotAuthentication, pivtest.AlgECCP256, pivtest.PINPolicyNever, pivtest.TouchPolicyNever); err == nil {
 			t.Error("GenerateKey before the serial number worked")
 		}
-		yk.Close()
+		_ = c.Close(smartcard.LeaveCard)
 		untouched(t, card)
 
-		yk = open(t, &guard{b: fakeyk.NewBackend(card), serial: testKey})
-		if serial, err := yk.Serial(); err != nil || serial != testKey {
+		c = openConn(t, &guard{b: fakeyk.NewBackend(card), serial: testKey})
+		if serial, err := c.Serial(); err != nil || serial != testKey {
 			t.Fatalf("Serial() = %d, %v", serial, err)
 		}
-		if err := yk.VerifyPIN("000000"); !errors.As(err, new(piv.AuthErr)) {
+		var authErr pivtest.AuthError
+		if err := c.VerifyPIN("000000"); !errors.As(err, &authErr) || authErr.Retries != 2 {
 			t.Errorf("VerifyPIN after the serial number: %v", err)
 		}
-		if err := yk.Reset(); err != nil {
+		if err := c.Reset(); err != nil {
 			t.Errorf("Reset after the serial number: %v", err)
 		}
 	})
 }
 
+func TestGuardIrreversibleCommands(t *testing.T) {
+	// The fake models Management READ CONFIG on pre-release firmware.
+	card := fakeyk.NewTest(t, fakeyk.Firmware600Beta, testKey)
+	var x Exchanges
+	c := openConn(t, &guard{b: x.Record(fakeyk.NewBackend(card)), serial: testKey})
+	if serial, err := c.Serial(); err != nil || serial != testKey {
+		t.Fatalf("Serial() = %d, %v", serial, err)
+	}
+	refuse := func(apdu string) {
+		t.Helper()
+		cmd, err := hex.DecodeString(strings.ReplaceAll(apdu, " ", ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := len(x.list)
+		if _, err := c.Raw().Transmit(cmd); err == nil {
+			t.Errorf("guard accepted %s", apdu)
+		}
+		if len(x.list) != before {
+			t.Fatalf("%s reached the card", apdu)
+		}
+	}
+
+	refuseAttestation := func() {
+		t.Helper()
+		refuse("00 db 3f ff 07 5c 03 5f ff 01 53 00")
+		refuse("00 fe 11 f9 02 06 00")
+		refuse("00 47 00 f9 05 ac 03 80 01 11")
+		refuse("00 f6 ff f9")
+		refuse("00 f6 f9 9a")
+		refuse("00 f6 9a f9")
+	}
+	refuseAttestation()
+	refuse("00 db 3f ff 00 00 07 5c 03 5f ff 01 53 00 00 00")
+	refuse("00 db 3f ff 08 5c 81 03 5f ff 01 53 00")
+	refuse("00 db 3f ff 0b 5c 84 00 00 00 03 5f ff 01 53 00")
+	refuse("10 db 3f ff 05 5c 03 5f ff 01")
+	refuse("10 db 3f ff 04 5c 03 5f ff")
+	refuse("10 db 3f ff 05 5c 81 03 5f ff")
+	refuse("10 db 3f ff 05 5c 84 00 00 00")
+	refuse("10 db 3f ff 01 5c")
+	refuse("10 db 3f ff")
+	refuse("00 db 3f ff 02 5c 80")
+	refuse("00 db 3f ff 02 5c 85")
+	refuse("01 fe 11 f9 00 00 02 06 00")
+
+	// The second chunk starts with the forbidden selector, but it is part
+	// of the value, not the object ID. The selector and 0x53 TLV take 9 bytes.
+	large := make([]byte, 300)
+	copy(large[255-9:], []byte{0x5c, 0x03, 0x5f, 0xff, 0x01})
+	for _, value := range [][]byte{{0x42}, large} {
+		if err := c.PutObject(pivtest.DefaultMgmtKey, 0x5fc105, value); err != nil {
+			t.Fatalf("PUT DATA (%d bytes): %v", len(value), err)
+		}
+		refuse("00 db 3f ff 07 5c 03 5f ff 01 53 00")
+		if got, err := c.GetObject(0x5fc105); err != nil || !bytes.Equal(got, value) {
+			t.Fatalf("GET DATA = %x, %v, want %x", got, err, value)
+		}
+	}
+
+	if _, sw, err := c.Transmit(cmdSelectManagement); err != nil || sw != swOK {
+		t.Fatalf("SELECT Management: %04x, %v", sw, err)
+	}
+	refuse("00 1c 00 00 03 03 01 00")
+	if _, sw, err := c.Transmit([]byte{0x00, 0x1d, 0x00, 0x00, 0x00}); err != nil || sw != swOK {
+		t.Fatalf("READ CONFIG: %04x, %v", sw, err)
+	}
+
+	// After a failed SELECT the guard no longer knows which applet is
+	// selected, but YubiKey 5.x can still dispatch to the previous applet.
+	failedSelect := func() {
+		t.Helper()
+		cmd := []byte{0x00, 0xa4, 0x04, 0x00, 0x05, 0xa0, 0x00, 0x00, 0x03, 0x09}
+		if _, sw, err := c.Transmit(cmd); err != nil || sw != swFileNotFound {
+			t.Fatalf("SELECT unknown AID: %04x, %v", sw, err)
+		}
+	}
+	failedSelect()
+	refuse("00 1c 00 00 03 03 01 00")
+	if err := c.SelectPIV(); err != nil {
+		t.Fatal(err)
+	}
+	failedSelect()
+	refuseAttestation()
+}
+
 func TestGuardOtherCard(t *testing.T) {
 	eachFirmware(t, func(t *testing.T, fw *fakeyk.Firmware) {
 		card := fakeyk.NewTest(t, fw, otherKey)
-		yk := open(t, &guard{b: fakeyk.NewBackend(card), serial: testKey})
+		c := openConn(t, &guard{b: fakeyk.NewBackend(card), serial: testKey})
 
-		if _, err := yk.Serial(); err == nil || !strings.Contains(err.Error(), "refusing") {
+		if _, err := c.Serial(); err == nil || !strings.Contains(err.Error(), "refusing") {
 			t.Errorf("Serial() of another card: %v", err)
 		}
 		// Once poisoned by a wrong serial number, all commands fail—even reads.
-		if _, err := yk.Certificate(piv.SlotAuthentication); err == nil || !strings.Contains(err.Error(), "refusing") {
-			t.Errorf("Certificate() of another card: %v", err)
+		if _, err := c.GetObject(pivtest.SlotObjectID(pivtest.SlotAuthentication)); err == nil || !strings.Contains(err.Error(), "refusing") {
+			t.Errorf("GetObject(9a) of another card: %v", err)
 		}
-		if err := yk.Reset(); err == nil {
+		if err := c.Reset(); err == nil {
 			t.Error("Reset of another card worked")
 		}
-		yk.Close()
+		_ = c.Close(smartcard.LeaveCard)
 		untouched(t, card)
 	})
 }
@@ -144,14 +225,14 @@ func TestGuardOtherCard(t *testing.T) {
 func TestGuardReadOnly(t *testing.T) {
 	eachFirmware(t, func(t *testing.T, fw *fakeyk.Firmware) {
 		card := fakeyk.NewTest(t, fw, testKey)
-		yk := open(t, &guard{b: fakeyk.NewBackend(card)})
-		if serial, err := yk.Serial(); err != nil || serial != testKey {
+		c := openConn(t, &guard{b: fakeyk.NewBackend(card)})
+		if serial, err := c.Serial(); err != nil || serial != testKey {
 			t.Fatalf("Serial() = %d, %v", serial, err)
 		}
-		if err := yk.VerifyPIN("000000"); err == nil || !strings.Contains(err.Error(), "read-only") {
+		if err := c.VerifyPIN("000000"); err == nil || !strings.Contains(err.Error(), "read-only") {
 			t.Errorf("VerifyPIN on a read-only connection: %v", err)
 		}
-		yk.Close()
+		_ = c.Close(smartcard.LeaveCard)
 		untouched(t, card)
 	})
 }
@@ -248,10 +329,11 @@ func TestEnumerate(t *testing.T) {
 	b := fakeyk.NewTest(t, fakeyk.Firmware571, testKey+1)
 	c := fakeyk.NewTest(t, fakeyk.Firmware543FIPS, testKey+2)
 	d := fakeyk.NewTest(t, fakeyk.Firmware574FIPS, testKey+3)
+	e := fakeyk.NewTest(t, fakeyk.Firmware600Beta, testKey+4)
 	other := fakeyk.NewTest(t, fakeyk.Firmware571, otherKey)
-	allowed := []uint32{testKey, testKey + 1, testKey + 2, testKey + 3}
+	allowed := []uint32{testKey, testKey + 1, testKey + 2, testKey + 3, testKey + 4}
 
-	keys, err := enumerate(fakeyk.NewBackend(a, b, c, d), allowed)
+	keys, err := enumerate(fakeyk.NewBackend(a, b, c, d, e), allowed, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,6 +345,7 @@ func TestEnumerate(t *testing.T) {
 		{"5.7.1 #11111112", false},
 		{"5.4.3 FIPS #11111113", true},
 		{"5.7.4 FIPS #11111114", true},
+		{"6.0.0 #11111115", false},
 	}
 	if len(keys) != len(want) {
 		t.Fatalf("enumerate() = %v, want %d keys", keys, len(want))
@@ -275,18 +358,18 @@ func TestEnumerate(t *testing.T) {
 
 	// Any non-allowlisted card aborts enumeration regardless of position.
 	for _, cards := range [][]*fakeyk.Card{{other}, {a, other}, {other, a, b}} {
-		keys, err := enumerate(fakeyk.NewBackend(cards...), allowed)
+		keys, err := enumerate(fakeyk.NewBackend(cards...), allowed, "")
 		if !errors.Is(err, errNotTestKey) || keys != nil {
 			t.Errorf("enumerate() with another card = %v, %v", keys, err)
 		}
 	}
-	if keys, err := enumerate(fakeyk.NewBackend(a, b), nil); !errors.Is(err, errNotTestKey) || keys != nil {
+	if keys, err := enumerate(fakeyk.NewBackend(a, b), nil, ""); !errors.Is(err, errNotTestKey) || keys != nil {
 		t.Errorf("enumerate() with no test keys = %v, %v", keys, err)
 	}
-	if keys, err := enumerate(fakeyk.NewBackend(), allowed); err != nil || len(keys) != 0 {
+	if keys, err := enumerate(fakeyk.NewBackend(), allowed, ""); err != nil || len(keys) != 0 {
 		t.Errorf("enumerate() with no cards = %v, %v", keys, err)
 	}
-	for _, card := range []*fakeyk.Card{a, b, c, d, other} {
+	for _, card := range []*fakeyk.Card{a, b, c, d, e, other} {
 		untouched(t, card)
 	}
 }
@@ -296,7 +379,7 @@ func TestKeyBackend(t *testing.T) {
 	a := fakeyk.NewTest(t, fakeyk.Firmware437, testKey)
 	b := fakeyk.NewTest(t, fakeyk.Firmware571, testKey+1)
 	fake := fakeyk.NewBackend(a, b)
-	keys, err := enumerate(fake, []uint32{testKey, testKey + 1})
+	keys, err := enumerate(fake, []uint32{testKey, testKey + 1}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,10 +387,11 @@ func TestKeyBackend(t *testing.T) {
 	if len(readers) != 1 || readers[0] != keys[1].Reader() {
 		t.Errorf("Readers() = %q", readers)
 	}
-	if _, err := keys[1].Backend().Connect(keys[0].Reader(), piv.Exclusive); err == nil {
+	if _, err := keys[1].Backend().Connect(keys[0].Reader(), smartcard.Exclusive); err == nil {
 		t.Error("the Backend of a key connected to another key")
 	}
-	if serial, err := keys[1].Open(t).Serial(); err != nil || serial != testKey+1 {
+	c := pivtest.New(keys[1].Connect(t, smartcard.Exclusive))
+	if serial, err := c.Serial(); err != nil || serial != testKey+1 {
 		t.Errorf("Serial() = %d, %v", serial, err)
 	}
 }
@@ -315,34 +399,34 @@ func TestKeyBackend(t *testing.T) {
 func TestReset(t *testing.T) {
 	eachFirmware(t, func(t *testing.T, fw *fakeyk.Firmware) {
 		card := fakeyk.NewTest(t, fw, testKey)
-		keys, err := enumerate(fakeyk.NewBackend(card), []uint32{testKey})
+		keys, err := enumerate(fakeyk.NewBackend(card), []uint32{testKey}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		k := keys[0]
 		credentials := func() string { return k.creds.String() }
 
-		yk := k.Open(t)
-		if err := yk.SetPIN(piv.DefaultPIN, "abcdefgh"); err != nil {
+		c := pivtest.New(k.Connect(t, smartcard.Exclusive))
+		if err := c.ChangePIN(pivtest.DefaultPIN, "abcdefgh"); err != nil {
 			t.Fatal(err)
 		}
-		slotKey := testSlotKey
+		pinPolicy := pivtest.PINPolicyNever
 		wantPUK := "unknown"
 		if isFIPS57(fw) {
-			if err := yk.SetPUK(piv.DefaultPUK, "abcdefgh"); err != nil {
+			if err := c.ChangePUK(pivtest.DefaultPUK, "abcdefgh"); err != nil {
 				t.Fatal(err)
 			}
-			slotKey.PINPolicy = piv.PINPolicyOnce
+			pinPolicy = pivtest.PINPolicyOnce
 			wantPUK = `"abcdefgh"`
 		}
 		key := bytes.Repeat([]byte{0x42}, 24)
-		if err := yk.SetManagementKey(piv.DefaultManagementKey, key); err != nil {
+		if err := c.SetMgmtKey(pivtest.DefaultMgmtKey, key); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := yk.GenerateKey(key, piv.SlotAuthentication, slotKey); err != nil {
+		if _, err := c.GenerateKey(key, pivtest.SlotAuthentication, pivtest.AlgECCP256, pinPolicy, pivtest.TouchPolicyNever); err != nil {
 			t.Fatal(err)
 		}
-		yk.Close()
+		_ = c.Close(smartcard.LeaveCard)
 
 		want := `PIN "abcdefgh", PUK ` + wantPUK + `, management key 424242424242424242424242424242424242424242424242`
 		if got := credentials(); got != want {
@@ -357,11 +441,11 @@ func TestReset(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("finish after a failure printed:\n%s", out.String())
 		}
-		yk = k.Open(t)
-		if err := yk.VerifyPIN("abcdefgh"); err != nil {
+		c = pivtest.New(k.Connect(t, smartcard.Exclusive))
+		if err := c.VerifyPIN("abcdefgh"); err != nil {
 			t.Errorf("the PIN after a failure: %v", err)
 		}
-		yk.Close()
+		_ = c.Close(smartcard.LeaveCard)
 
 		k.Reset(t)
 		untouched(t, card)
@@ -371,23 +455,23 @@ func TestReset(t *testing.T) {
 		if err := finish(keys, true, &out); err != nil || out.Len() != 0 {
 			t.Fatalf("finish after a pass: %v, printed %q", err, out.String())
 		}
-		yk = k.Open(t)
-		if err := yk.VerifyPIN(PIN); err != nil {
+		c = pivtest.New(k.Connect(t, smartcard.Exclusive))
+		if err := c.VerifyPIN(PIN); err != nil {
 			t.Errorf("the PIN of a key at rest: %v", err)
 		}
-		if err := yk.SetPUK(PIN, PIN); err != nil {
+		if err := c.ChangePUK(PIN, PIN); err != nil {
 			t.Errorf("the PUK of a key at rest: %v", err)
 		}
 		if isFIPS57(fw) {
-			// A default management key prevents generation on these cards.
-			err = yk.AuthenticateManagementKey(piv.DefaultManagementKey)
+			// A default management key prevents generation on FIPS 5.7+ cards.
+			err = c.AuthMgmt(pivtest.DefaultMgmtKey)
 		} else {
-			_, err = yk.GenerateKey(piv.DefaultManagementKey, piv.SlotAuthentication, testSlotKey)
+			_, err = c.GenerateKey(pivtest.DefaultMgmtKey, pivtest.SlotAuthentication, pivtest.AlgECCP256, pivtest.PINPolicyNever, pivtest.TouchPolicyNever)
 		}
 		if err != nil {
 			t.Errorf("the management key of a key at rest: %v", err)
 		}
-		yk.Close()
+		_ = c.Close(smartcard.LeaveCard)
 
 		want = `PIN "testtest", PUK "testtest", management key 010203040506070801020304050607080102030405060708`
 		if got := credentials(); got != want {
@@ -399,7 +483,7 @@ func TestReset(t *testing.T) {
 // TestFinishUnused verifies that keys untouched during a run are not reset.
 func TestFinishUnused(t *testing.T) {
 	card := fakeyk.NewTest(t, fakeyk.Firmware571, testKey)
-	keys, err := enumerate(fakeyk.NewBackend(card), []uint32{testKey})
+	keys, err := enumerate(fakeyk.NewBackend(card), []uint32{testKey}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,49 +521,45 @@ func TestCompare(t *testing.T) {
 	run := func(t *testing.T, card *fakeyk.Card, wrongPIN string) *Exchanges {
 		t.Helper()
 		x := new(Exchanges)
-		yk := open(t, x.Record(fakeyk.NewBackend(card)))
-		defer yk.Close()
-		if _, err := yk.Serial(); err != nil {
+		c := openConn(t, x.Record(fakeyk.NewBackend(card)))
+		defer c.Close(smartcard.LeaveCard)
+		if _, err := c.Serial(); err != nil {
 			t.Fatal(err)
 		}
-		if err := yk.VerifyPIN(wrongPIN); err == nil {
+		if err := c.VerifyPIN(wrongPIN); err == nil {
 			t.Fatal("VerifyPIN with the wrong PIN worked")
 		}
-		pin, mk, slotKey := piv.DefaultPIN, piv.DefaultManagementKey, testSlotKey
+		pin, mk, pinPolicy := pivtest.DefaultPIN, pivtest.DefaultMgmtKey, pivtest.PINPolicyNever
 		if isFIPS57(card.Firmware()) {
 			pin = PIN
-			if err := yk.SetPIN(piv.DefaultPIN, pin); err != nil {
+			if err := c.ChangePIN(pivtest.DefaultPIN, pin); err != nil {
 				t.Fatal(err)
 			}
-			if err := yk.SetPUK(piv.DefaultPUK, PIN); err != nil {
+			if err := c.ChangePUK(pivtest.DefaultPUK, PIN); err != nil {
 				t.Fatal(err)
 			}
 			mk = bytes.Repeat([]byte{0x42}, 24)
-			if err := yk.SetManagementKey(piv.DefaultManagementKey, mk); err != nil {
+			if err := c.SetMgmtKey(pivtest.DefaultMgmtKey, mk); err != nil {
 				t.Fatal(err)
 			}
-			slotKey.PINPolicy = piv.PINPolicyOnce
+			pinPolicy = pivtest.PINPolicyOnce
 		}
-		pub, err := yk.GenerateKey(mk, piv.SlotAuthentication, slotKey)
+		pub, err := c.GenerateKey(mk, pivtest.SlotAuthentication, pivtest.AlgECCP256, pinPolicy, pivtest.TouchPolicyNever)
 		if err != nil {
 			t.Fatal(err)
 		}
 		// PINPolicy sends ATTEST on firmware without GET METADATA.
-		if _, err := yk.PINPolicy(piv.SlotAuthentication); err != nil {
+		if _, err := c.PINPolicy(pivtest.SlotAuthentication); err != nil {
 			t.Fatal(err)
 		}
-		if err := yk.VerifyPIN(pin); err != nil {
+		if err := c.VerifyPIN(pin); err != nil {
 			t.Fatal(err)
 		}
-		priv, err := yk.PrivateKey(piv.SlotAuthentication, pub)
-		if err != nil {
+		if _, err := c.Sign(pivtest.SlotAuthentication, pivtest.AlgECCP256, pub, make([]byte, 32), ""); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := priv.(crypto.Signer).Sign(rand.Reader, make([]byte, 32), crypto.SHA256); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := yk.Certificate(piv.SlotSignature); !errors.Is(err, piv.ErrNotFound) {
-			t.Fatalf("Certificate() of an empty slot: %v", err)
+		if _, err := c.GetObject(pivtest.SlotObjectID(pivtest.SlotSignature)); !errors.Is(err, pivtest.ErrNotFound) {
+			t.Fatalf("GetObject(9c) of an empty slot: %v", err)
 		}
 		return x
 	}
@@ -500,11 +580,11 @@ func TestCompare(t *testing.T) {
 
 		// Differing remaining PIN retries causes VERIFY status word mismatch.
 		card := fakeyk.NewTest(t, fw, testKey)
-		yk := open(t, fakeyk.NewBackend(card))
-		if err := yk.VerifyPIN("000000"); err == nil {
+		c := openConn(t, fakeyk.NewBackend(card))
+		if err := c.VerifyPIN("000000"); err == nil {
 			t.Fatal("VerifyPIN with the wrong PIN worked")
 		}
-		yk.Close()
+		_ = c.Close(smartcard.LeaveCard)
 		err = Compare(key, run(t, card, "000000"))
 		if err == nil || !strings.Contains(err.Error(), "the key answered 63c2, and the fake 63c1") {
 			t.Errorf("a card with a PIN try less: %v", err)
@@ -598,5 +678,192 @@ func TestCompareDeviceInfo(t *testing.T) {
 		if err := Compare(key, page(tt.fake)); (err == nil) != tt.ok {
 			t.Errorf("%s: %v", tt.name, err)
 		}
+	}
+}
+
+func TestUnlockOnConnect(t *testing.T) {
+	eachFirmware(t, func(t *testing.T, fw *fakeyk.Firmware) {
+		card := fakeyk.NewTest(t, fw, testKey)
+		ub := UnlockOnConnect(&guard{b: fakeyk.NewBackend(card), serial: testKey})
+		readers, err := ub.Readers()
+		if err != nil || len(readers) != 1 {
+			t.Fatalf("Readers() = %q, %v", readers, err)
+		}
+		raw, err := ub.Connect(readers[0], smartcard.Exclusive)
+		if err != nil {
+			t.Fatalf("Connect() = %v", err)
+		}
+		c := pivtest.New(raw)
+		// Writes are unlocked immediately without the caller querying the serial.
+		if err := c.VerifyPIN(pivtest.DefaultPIN); err != nil {
+			t.Errorf("VerifyPIN after UnlockOnConnect: %v", err)
+		}
+		if err := c.Reset(); err != nil {
+			t.Errorf("Reset after UnlockOnConnect: %v", err)
+		}
+		_ = c.Close(smartcard.LeaveCard)
+
+		// Wrong serial fails Connect and closes the underlying connection.
+		other := fakeyk.NewTest(t, fw, otherKey)
+		ubWrong := UnlockOnConnect(&guard{b: fakeyk.NewBackend(other), serial: testKey})
+		readers, _ = ubWrong.Readers()
+		if raw, err := ubWrong.Connect(readers[0], smartcard.Exclusive); err == nil {
+			_ = raw.Close(smartcard.LeaveCard)
+			t.Error("Connect() succeeded on card with wrong serial")
+		}
+		untouched(t, other)
+	})
+}
+
+func TestSerialsFromEnv(t *testing.T) {
+	const envVar = "HWTEST_TEST_SERIALS"
+	for _, tt := range []struct {
+		val     string
+		want    []uint32
+		wantErr bool
+	}{
+		{"", nil, false},
+		{"   ", nil, false},
+		{"12345", []uint32{12345}, false},
+		{" 12345 , , 67890 ,", []uint32{12345, 67890}, false},
+		{"0", nil, true},
+		{"-1", nil, true},
+		{"abc", nil, true},
+		{"4294967296", nil, true},
+	} {
+		t.Setenv(envVar, tt.val)
+		got, err := SerialsFromEnv(envVar)
+		if (err != nil) != tt.wantErr {
+			t.Errorf("SerialsFromEnv(%q) err = %v, wantErr %v", tt.val, err, tt.wantErr)
+			continue
+		}
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("SerialsFromEnv(%q) = %v, want %v", tt.val, got, tt.want)
+		}
+	}
+}
+
+func TestCompareAppletAware(t *testing.T) {
+	const (
+		selPIV  = "00 a4 04 00 05 a0 00 00 03 08"
+		selMgmt = "00 a4 04 00 08 a0 00 00 05 27 47 11 17"
+		selPGP  = "00 a4 04 00 06 d2 76 00 01 24 01"
+	)
+
+	// Instruction 0x1d on PIV must not use management's READ CONFIG subset rule.
+	pivKey := exchanges(t,
+		selPIV, "90 00",
+		"00 1d 00 00 00", "05 05 03 00 00 01 90 00",
+	)
+	pivFake := exchanges(t,
+		selPIV, "90 00",
+		"00 1d 00 00 00", "00 90 00",
+	)
+	if err := Compare(pivKey, pivFake); err == nil {
+		t.Error("Compare applied management READ CONFIG rule on PIV applet")
+	}
+
+	// Instruction 0xcb on Management must not use PIV's GET DATA redaction,
+	// while 0x1d on Management does use the READ CONFIG subset rule.
+	mgmtKey := exchanges(t,
+		selMgmt, "90 00",
+		"00 1d 00 00 00", "05 05 03 00 00 01 90 00",
+		"00 cb 3f ff 00", "53 02 01 02 90 00",
+	)
+	mgmtFakeSubset := exchanges(t,
+		selMgmt, "90 00",
+		"00 1d 00 00 00", "00 90 00",
+		"00 cb 3f ff 00", "53 02 01 02 90 00",
+	)
+	if err := Compare(mgmtKey, mgmtFakeSubset); err != nil {
+		t.Errorf("Compare failed valid management subset: %v", err)
+	}
+	mgmtFakeDiff := exchanges(t,
+		selMgmt, "90 00",
+		"00 1d 00 00 00", "00 90 00",
+		"00 cb 3f ff 00", "53 02 0a 0b 90 00",
+	)
+	if err := Compare(mgmtKey, mgmtFakeDiff); err == nil {
+		t.Error("Compare applied PIV GET DATA redaction on management applet")
+	}
+
+	// Unknown applet (e.g. OpenPGP) must apply neither PIV nor management rules.
+	pgpKey := exchanges(t,
+		selPGP, "90 00",
+		"00 cb 3f ff 00", "53 02 01 02 90 00",
+	)
+	pgpFake := exchanges(t,
+		selPGP, "90 00",
+		"00 cb 3f ff 00", "53 02 0a 0b 90 00",
+	)
+	if err := Compare(pgpKey, pgpFake); err == nil {
+		t.Error("Compare applied PIV redaction on unknown applet")
+	}
+}
+
+func TestCompareOptions(t *testing.T) {
+	const selPIV = "00 a4 04 00 05 a0 00 00 03 08"
+
+	// Built-in tag 0x88 (ML-KEM public key) on GENERATE is redacted by default.
+	mlkemKey := exchanges(t,
+		selPIV, "90 00",
+		"00 47 00 9a 00", "7f 49 04 88 02 01 02 90 00",
+	)
+	mlkemFake := exchanges(t,
+		selPIV, "90 00",
+		"00 47 00 9a 00", "7f 49 04 88 02 aa bb 90 00",
+	)
+	if err := Compare(mlkemKey, mlkemFake); err != nil {
+		t.Errorf("Compare did not redact 0x88 on GENERATE: %v", err)
+	}
+
+	// WithDifferingTags merges additional tags onto the built-in defaults.
+	customKey := exchanges(t,
+		selPIV, "90 00",
+		"00 47 00 9a 00", "7f 49 08 86 02 01 02 99 02 11 22 90 00",
+	)
+	customFake := exchanges(t,
+		selPIV, "90 00",
+		"00 47 00 9a 00", "7f 49 08 86 02 aa bb 99 02 33 44 90 00",
+	)
+	if err := Compare(customKey, customFake); err == nil {
+		t.Error("Compare unexpectedly ignored tag 0x99")
+	}
+	if err := Compare(customKey, customFake, WithDifferingTags(insGenerate, 0x99)); err != nil {
+		t.Errorf("Compare with WithDifferingTags(insGenerate, 0x99): %v", err)
+	}
+}
+
+func TestValidateIdlePIN(t *testing.T) {
+	nonFIPS := []*Key{{Serial: testKey, Version: smartcard.Version{Major: 5, Minor: 7, Patch: 1}}}
+	fips54 := []*Key{{Serial: testKey, Version: smartcard.Version{Major: 5, Minor: 4, Patch: 3}, FIPS: true}}
+	fips57 := []*Key{
+		{Serial: testKey, Version: smartcard.Version{Major: 5, Minor: 7, Patch: 1}},
+		{Serial: testKey + 1, Version: smartcard.Version{Major: 5, Minor: 7, Patch: 4}, FIPS: true},
+	}
+
+	for _, tt := range []struct {
+		name    string
+		idlePIN string
+		keys    []*Key
+		wantErr bool
+	}{
+		{"default empty", "", fips57, false},
+		{"default PIN", PIN, fips57, false},
+		{"too short", "12345", nonFIPS, true},
+		{"too long", "123456789", nonFIPS, true},
+		{"6-char non-FIPS", "654321", nonFIPS, false},
+		{"6-char FIPS 5.4", "654321", fips54, false},
+		{"6-char FIPS 5.7", "654321", fips57, true},
+		{"default PUK FIPS 5.7", "12345678", fips57, true},
+		{"repeated bytes FIPS 5.7", "aaaaaaaa", fips57, true},
+		{"valid 8-char FIPS 5.7", "87654321", fips57, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateIdlePIN(tt.idlePIN, tt.keys)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("validateIdlePIN(%q) = %v, wantErr %v", tt.idlePIN, err, tt.wantErr)
+			}
+		})
 	}
 }

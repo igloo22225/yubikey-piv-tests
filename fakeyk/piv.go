@@ -15,6 +15,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -25,8 +26,6 @@ import (
 	"slices"
 	"sync"
 	"time"
-
-	"crypto/mldsa"
 )
 
 // Instructions.
@@ -40,7 +39,6 @@ const (
 	insGetResponse     = 0xc0
 	insGetData         = 0xcb
 	insPutData         = 0xdb
-	insNone            = 0xee // unsupported instruction used in tests
 	insGetMetadata     = 0xf7
 	insGetSerial       = 0xf8
 	insAttest          = 0xf9
@@ -300,9 +298,6 @@ func (c *Card) pivCommand(ins, p1, p2 byte, data []byte) ([]byte, uint16, error)
 		}
 		c.resetPIV()
 		return nil, swOK, nil
-
-	case insNone:
-		return nil, swInsNotSupported, nil
 	}
 	return nil, 0, notModeled("PIV instruction %#02x", ins)
 }
@@ -639,11 +634,11 @@ func publicKeyData(key crypto.PublicKey) []byte {
 		return encodeTLV(0x86, k)
 	case *ecdh.PublicKey:
 		return encodeTLV(0x86, k.Bytes())
-	case *mldsa.PublicKey:
-		return encodeTLV(0x87, k.Bytes())
 	case *rsa.PublicKey:
 		e := big.NewInt(int64(k.E)).Bytes()
 		return append(encodeTLV(0x81, k.N.Bytes()), encodeTLV(0x82, e)...)
+	case *mldsa.PublicKey:
+		return encodeTLV(0x87, k.Bytes())
 	}
 	panic("fakeyk: unknown key type")
 }
@@ -659,10 +654,7 @@ func (c *Card) generate(p1, p2 byte, data []byte) ([]byte, uint16, error) {
 		return nil, swSecurityStatus, nil
 	}
 	if !validSlot(p2) {
-		if p2 != 0x99 {
-			return nil, 0, notModeled("GENERATE ASYMMETRIC KEY PAIR in %#02x", p2)
-		}
-		return nil, swWrongParameters, nil
+		return nil, 0, notModeled("GENERATE ASYMMETRIC KEY PAIR in %#02x", p2)
 	}
 	if !c.fipsApproved() {
 		return nil, swConditionsNotMet, nil
@@ -686,8 +678,6 @@ func (c *Card) generate(p1, p2 byte, data []byte) ([]byte, uint16, error) {
 			s.alg = v
 		case o.tag == 0xaa && v >= pinPolicyNever && v <= pinPolicyAlways:
 			s.pinPolicy = v
-		case o.tag == 0xaa && v == 0x09:
-			return nil, swIncorrectData, nil
 		case o.tag == 0xab && v >= touchPolicyNever && v <= touchPolicyCached:
 			s.touchPolicy = v
 		default:
@@ -721,7 +711,7 @@ func (c *Card) generate(p1, p2 byte, data []byte) ([]byte, uint16, error) {
 		s.key, err = mldsa.GenerateKey(mldsa.MLDSA65())
 	case s.alg == algMLDSA87 && c.fw.mldsa:
 		s.key, err = mldsa.GenerateKey(mldsa.MLDSA87())
-	case s.alg == algEd25519, s.alg == algX25519, s.alg == 0xee, s.alg == algMLDSA44, s.alg == algMLDSA65, s.alg == algMLDSA87:
+	case s.alg == algEd25519, s.alg == algX25519, s.alg == algMLDSA44, s.alg == algMLDSA65, s.alg == algMLDSA87:
 		return nil, swIncorrectData, nil
 	default:
 		return nil, 0, notModeled("key generation with algorithm %#02x on firmware %v", s.alg, c.fw)
@@ -883,7 +873,7 @@ func (c *Card) getMetadata(p1, p2 byte) ([]byte, uint16, error) {
 			touchPolicy: touchPolicyNever,
 			origin:      originImported,
 		}, attestationKey().Public())
-	case validSlot(p2), p2 == 0x99:
+	case validSlot(p2):
 		s := c.slots[p2]
 		if s == nil {
 			return nil, swReferenceDataMissing, nil
@@ -938,18 +928,55 @@ var (
 	attestationNotAfter  = time.Date(2052, 4, 17, 0, 0, 0, 0, time.UTC)
 )
 
-// initAttestation creates a self-signed device attestation certificate.
-// (On real hardware, this certificate is signed by Yubico's root CA.)
-func (c *Card) initAttestation() {
+type attestationCA struct {
+	cert   *x509.Certificate
+	signer crypto.Signer
+}
+
+// defaultAttestationCA is an ephemeral root CA shared across all Cards in the
+// process when WithAttestationCA is not provided.
+var defaultAttestationCA = sync.OnceValue(func() attestationCA {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		panic(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(263751),
+		Subject:               pkix.Name{CommonName: "Yubico PIV Root CA Serial 263751"},
+		NotBefore:             attestationNotBefore,
+		NotAfter:              attestationNotAfter,
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
+	if err != nil {
+		panic(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		panic(err)
+	}
+	return attestationCA{cert: cert, signer: key}
+})
+
+// initAttestation creates the device attestation certificate (5FFF01), signed
+// by root/signer (or by defaultAttestationCA if both are nil).
+func (c *Card) initAttestation(root *x509.Certificate, signer crypto.Signer) {
+	if (root == nil) != (signer == nil) {
+		panic("fakeyk: WithAttestationCA requires both root certificate and signer")
+	}
+	if root == nil {
+		ca := defaultAttestationCA()
+		root, signer = ca.cert, ca.signer
+	}
 	serial := make([]byte, 8)
 	rand.Read(serial)
 	tmpl := &x509.Certificate{
-		SerialNumber:       new(big.Int).SetBytes(serial),
-		Subject:            pkix.Name{CommonName: "Yubico PIV Attestation"},
-		Issuer:             pkix.Name{CommonName: "Yubico PIV Root CA Serial 263751"},
-		NotBefore:          attestationNotBefore,
-		NotAfter:           attestationNotAfter,
-		SignatureAlgorithm: x509.SHA256WithRSA,
+		SerialNumber: new(big.Int).SetBytes(serial),
+		Subject:      pkix.Name{CommonName: "Yubico PIV Attestation"},
+		NotBefore:    attestationNotBefore,
+		NotAfter:     attestationNotAfter,
 		ExtraExtensions: []pkix.Extension{
 			{Id: oidFirmwareVersion, Value: c.fw.reported()},
 		},
@@ -963,13 +990,16 @@ func (c *Card) initAttestation() {
 	if len(c.fw.fipsOID) > 0 {
 		tmpl.ExtraExtensions = append(tmpl.ExtraExtensions, pkix.Extension{Id: oidFIPSMode, Value: c.fw.fipsOID})
 	}
-	parent := *tmpl
-	parent.Subject = tmpl.Issuer
-	key := attestationKey()
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, &parent, key.Public(), key)
+	// Clear SubjectKeyId on a shallow copy so x509.CreateCertificate does not
+	// inject an AuthorityKeyId extension into 5FFF01 (preserving baseline cert
+	// structure and storage accounting).
+	parent := *root
+	parent.SubjectKeyId = nil
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, &parent, attestationKey().Public(), signer)
 	if err != nil {
 		panic(err)
 	}
+	c.attestRoot = root
 	c.attestCert = der
 }
 
@@ -983,7 +1013,8 @@ func (c *Card) attest(p1, p2 byte) ([]byte, uint16, error) {
 	if s == nil {
 		return nil, swIncorrectData, nil
 	}
-	if _, ok := s.key.(*mldsa.PrivateKey); ok {
+	switch s.key.(type) {
+	case *mldsa.PrivateKey:
 		return nil, 0, notModeled("attestation of an ML-DSA key")
 	}
 	serialNumber, err := asn1.Marshal(int64(c.serial))

@@ -23,13 +23,15 @@
 package fakeyk
 
 import (
+	"crypto"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"slices"
 	"sync"
 	"time"
 
-	"filippo.io/yubikey-agent/internal/piv"
+	"github.com/igloo22225/yubikey-piv-tests/smartcard"
 )
 
 // ErrNotModeled is returned when the fake does not model the response to a
@@ -46,8 +48,8 @@ func notModeled(format string, args ...any) error {
 // On YubiKey 4 (< 5.0), modifying or deleting a data object crashes the card
 // if another object larger than 2805 bytes was written after it. The target
 // object is deleted (even on an overwrite) while other objects remain intact.
-// YubiKey 5 firmware before 5.4.3 is reported to exhibit the same bug (see
-// [piv.YubiKey.SetObject]), though fakeyk does not include a profile for it.
+// YubiKey 5 firmware before 5.4.3 is reported to exhibit the same bug, though
+// fakeyk does not include a profile for it.
 // The fake reproduces this bug with three simplifications:
 //
 //   - The current connection fails permanently, while a new connection can
@@ -268,7 +270,7 @@ func (f *Firmware) FIPS() bool { return f.fips }
 // String returns the firmware version formatted as "major.minor.patch", with
 // ".beta.1" appended for pre-release firmware and " FIPS" for FIPS firmware.
 func (f *Firmware) String() string {
-	s := fmt.Sprintf("%d.%d.%d", f.version[0], f.version[1], f.version[2])
+	s := f.Version().String()
 	if f.prerelease {
 		s += ".beta.1"
 	}
@@ -280,8 +282,8 @@ func (f *Firmware) String() string {
 
 // Version returns the real firmware version (even for pre-release firmware
 // whose applets report 0.0.1).
-func (f *Firmware) Version() piv.Version {
-	return piv.Version{Major: int(f.version[0]), Minor: int(f.version[1]), Patch: int(f.version[2])}
+func (f *Firmware) Version() smartcard.Version {
+	return smartcard.Version{Major: int(f.version[0]), Minor: int(f.version[1]), Patch: int(f.version[2])}
 }
 
 // reported returns the version bytes reported directly by applets (0.0.1 for
@@ -293,11 +295,47 @@ func (f *Firmware) reported() []byte {
 	return f.version[:]
 }
 
+// PCSCProfile selects the OS PC/SC behavioral quirks modeled by a [Card].
+type PCSCProfile int
+
+const (
+	// PCSCProfileMacOS models macOS PC/SC behavior (the default).
+	PCSCProfileMacOS PCSCProfile = iota
+	// PCSCProfileLinuxPCSCLite models Linux pcsc-lite behavior.
+	PCSCProfileLinuxPCSCLite
+)
+
+type cardOptions struct {
+	attestRoot   *x509.Certificate
+	attestSigner crypto.Signer
+	pcscProfile  PCSCProfile
+}
+
+// Option configures a [Card] created by [New] or [NewTest].
+type Option func(*cardOptions)
+
+// WithAttestationCA signs the card's device attestation certificate (5FFF01)
+// with root and signer, and exposes root via [Card.AttestationRoot].
+func WithAttestationCA(root *x509.Certificate, signer crypto.Signer) Option {
+	return func(o *cardOptions) {
+		o.attestRoot = root
+		o.attestSigner = signer
+	}
+}
+
+// WithPCSCProfile selects the OS PC/SC profile for the card.
+func WithPCSCProfile(p PCSCProfile) Option {
+	return func(o *cardOptions) {
+		o.pcscProfile = p
+	}
+}
+
 // Card is an in-memory fake YubiKey. Its state persists across connections,
 // matching a physical YubiKey that stays plugged in.
 type Card struct {
-	fw     *Firmware
-	serial uint32
+	fw          *Firmware
+	serial      uint32
+	pcscProfile PCSCProfile
 
 	mu sync.Mutex
 	// released is broadcast when a transaction ends or a connection closes or
@@ -318,16 +356,26 @@ type Card struct {
 
 	// attestCert is the device attestation certificate, which survives PIV resets.
 	attestCert []byte
+	// attestRoot is the root CA certificate that signed attestCert.
+	attestRoot *x509.Certificate
 
 	pivState
 	session
 }
 
 // New returns a Card initialized to factory defaults.
-func New(fw *Firmware, serial uint32) *Card {
-	c := &Card{fw: fw, serial: serial}
+func New(fw *Firmware, serial uint32, opts ...Option) *Card {
+	var o cardOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	c := &Card{
+		fw:          fw,
+		serial:      serial,
+		pcscProfile: o.pcscProfile,
+	}
 	c.released = sync.NewCond(&c.mu)
-	c.initAttestation()
+	c.initAttestation(o.attestRoot, o.attestSigner)
 	c.resetPIV()
 	return c
 }
@@ -338,10 +386,14 @@ func (c *Card) Firmware() *Firmware { return c.fw }
 // Serial returns the card's serial number.
 func (c *Card) Serial() uint32 { return c.serial }
 
+// AttestationRoot returns the root CA certificate that signed the card's
+// device attestation certificate (5FFF01).
+func (c *Card) AttestationRoot() *x509.Certificate { return c.attestRoot }
+
 // NewTest is like [New], but registers a test cleanup that fails the test if
 // the card ever crashes (see [ErrCrashed]).
-func NewTest(t TB, fw *Firmware, serial uint32) *Card {
-	c := New(fw, serial)
+func NewTest(t TB, fw *Firmware, serial uint32, opts ...Option) *Card {
+	c := New(fw, serial, opts...)
 	t.Cleanup(func() {
 		t.Helper()
 		for _, crash := range c.Crashes() {
@@ -398,10 +450,10 @@ func (c *Card) SetTouch(touch bool) {
 // Two behaviors depend on this clock:
 //
 //   - TouchPolicyCached remains valid for 15 seconds.
-//   - Idle power-down (matching macOS PC/SC): when no connections are open,
-//     the card keeps volatile state (selected applet and PIN verification) for
-//     up to 5 seconds and clears it after 8 seconds. Reconnecting between 5
-//     and 8 seconds returns [ErrNotModeled].
+//   - Idle power-down: when no connections are open, the card keeps volatile
+//     state (selected applet and PIN verification) for up to 5 seconds and
+//     clears it after 8 seconds. Reconnecting between 5 and 8 seconds returns
+//     [ErrNotModeled].
 func (c *Card) Advance(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -443,16 +495,19 @@ func (c *Card) Plug() {
 	c.idleSince = c.now - idleLoses
 }
 
-// NewBackend returns a [piv.Backend] exposing one reader per card.
+// NewBackend returns a [smartcard.Backend] exposing one reader per card.
 //
-// Connection semantics match macOS PC/SC: exclusive connections prevent any
-// other concurrent connection, while shared connections share the card's
-// session state (selected applet and verified PIN). While one connection holds
-// a transaction, Begin and Transmit on other connections block. Closing with
-// [piv.ResetCard] or [piv.UnpowerCard] clears volatile state and invalidates
-// all other open connections until they close, unless the closing connection
-// still holds a transaction (in which case macOS ignores the disposition).
-func NewBackend(cards ...*Card) piv.Backend {
+// Connection semantics follow each card's [PCSCProfile] (defaulting to
+// [PCSCProfileMacOS]): exclusive connections prevent any other concurrent
+// connection, while shared connections share the card's session state
+// (selected applet and verified PIN). While one connection holds a
+// transaction, Begin and Transmit on other connections block. Closing with
+// [smartcard.ResetCard] or [smartcard.UnpowerCard] clears volatile state and
+// invalidates all other open connections until they close, unless the closing
+// connection still holds a transaction on [PCSCProfileMacOS] (which ignores
+// the disposition; [PCSCProfileLinuxPCSCLite] honors it, and returns
+// [ErrNotModeled] if a different connection holds the transaction).
+func NewBackend(cards ...*Card) smartcard.Backend {
 	return &backend{cards: cards}
 }
 
@@ -461,6 +516,13 @@ type backend struct {
 }
 
 func (b *backend) readerName(i int) string {
+	if b.cards[i].pcscProfile == PCSCProfileLinuxPCSCLite {
+		// ASSUMPTION (unverified on hardware): Linux pcsc-lite appends a two-digit
+		// reader index and slot index ("00 00", "01 00", ...) to every reader name.
+		// Basis: pcsc-lite ccid driver naming convention (<friendlyName> <index> <slot>).
+		// Verify with: smartcard/pcsc Backend().Readers() on Linux with 1 and 2 YubiKeys attached.
+		return fmt.Sprintf("Yubico YubiKey FIDO+CCID %02d 00", i)
+	}
 	if i == 0 {
 		return "Yubico YubiKey FIDO+CCID"
 	}
@@ -480,7 +542,7 @@ func (b *backend) Readers() ([]string, error) {
 	return names, nil
 }
 
-func (b *backend) Connect(reader string, mode piv.ShareMode) (piv.Conn, error) {
+func (b *backend) Connect(reader string, mode smartcard.ShareMode) (smartcard.Conn, error) {
 	for i, c := range b.cards {
 		if b.readerName(i) != reader {
 			continue
@@ -491,11 +553,19 @@ func (b *backend) Connect(reader string, mode piv.ShareMode) (piv.Conn, error) {
 			break
 		}
 		for _, other := range c.conns {
-			if mode == piv.Exclusive || other.mode == piv.Exclusive {
-				return nil, errors.New("fakeyk: the card is in use by another connection")
+			if mode == smartcard.Exclusive || other.mode == smartcard.Exclusive {
+				return nil, &smartcard.Error{
+					Op:   "connect",
+					Code: smartcard.SCardESharingViolation,
+					Msg:  "the card is in use by another connection",
+				}
 			}
 		}
 		if len(c.conns) == 0 {
+			// ASSUMPTION (unverified on hardware): Linux pcsc-lite also powers down
+			// idle cards after PCSCLITE_POWER_OFF_GRACE_PERIOD (5s), so both profiles
+			// share the 5–8s window; pcsc-lite's exact upper bound is not yet
+			// hardware-probed.
 			switch idle := c.now - c.idleSince; {
 			case idle >= idleLoses:
 				c.session = session{}
@@ -507,12 +577,16 @@ func (b *backend) Connect(reader string, mode piv.ShareMode) (piv.Conn, error) {
 		c.conns = append(c.conns, cn)
 		return cn, nil
 	}
-	return nil, fmt.Errorf("fakeyk: no reader named %q", reader)
+	return nil, &smartcard.Error{
+		Op:   "connect",
+		Code: smartcard.SCardEUnknownReader,
+		Msg:  fmt.Sprintf("no reader named %q", reader),
+	}
 }
 
 type conn struct {
 	card    *Card
-	mode    piv.ShareMode
+	mode    smartcard.ShareMode
 	closed  bool
 	crashed error // non-nil once a command on this connection crashes the card
 	reset   bool  // invalidated because another connection reset the card
@@ -521,25 +595,35 @@ type conn struct {
 
 // usable returns an error if the connection is no longer valid. The caller
 // must hold c.card.mu.
-func (c *conn) usable() error {
+func (c *conn) usable(op string) error {
 	switch {
 	case c.closed:
 		return errors.New("fakeyk: connection is closed")
 	case c.crashed != nil:
 		return c.crashed
 	case c.reset:
-		return errors.New("fakeyk: the card was reset by another connection")
+		return &smartcard.Error{
+			Op:   op,
+			Code: smartcard.SCardWResetCard,
+			Msg:  "the card was reset by another connection",
+		}
 	case c.removed:
-		return errors.New("fakeyk: the card was removed")
+		// ASSUMPTION (unverified on hardware): matches the 5.2.4 reader-disappearance
+		// observation (0x80100017) and is synthetic for physical unplug.
+		return &smartcard.Error{
+			Op:   op,
+			Code: smartcard.SCardEReaderUnavailable,
+			Msg:  "the card was removed",
+		}
 	}
 	return nil
 }
 
 // wait blocks while another connection holds a transaction. The caller must
 // hold c.card.mu.
-func (c *conn) wait() error {
+func (c *conn) wait(op string) error {
 	for {
-		if err := c.usable(); err != nil {
+		if err := c.usable(op); err != nil {
 			return err
 		}
 		if c.card.transaction == nil || c.card.transaction == c {
@@ -552,7 +636,7 @@ func (c *conn) wait() error {
 func (c *conn) Begin() error {
 	c.card.mu.Lock()
 	defer c.card.mu.Unlock()
-	if err := c.wait(); err != nil {
+	if err := c.wait("begin"); err != nil {
 		return err
 	}
 	c.card.transaction = c
@@ -562,7 +646,7 @@ func (c *conn) Begin() error {
 func (c *conn) End() error {
 	c.card.mu.Lock()
 	defer c.card.mu.Unlock()
-	if err := c.usable(); err != nil {
+	if err := c.usable("end"); err != nil {
 		return err
 	}
 	if c.card.transaction == c {
@@ -575,7 +659,7 @@ func (c *conn) End() error {
 func (c *conn) Transmit(cmd []byte) ([]byte, error) {
 	c.card.mu.Lock()
 	defer c.card.mu.Unlock()
-	if err := c.wait(); err != nil {
+	if err := c.wait("transmit"); err != nil {
 		return nil, err
 	}
 	resp, err := c.card.transmit(cmd)
@@ -586,23 +670,36 @@ func (c *conn) Transmit(cmd []byte) ([]byte, error) {
 	return resp, err
 }
 
-func (c *conn) Close(d piv.Disposition) error {
+func (c *conn) Close(d smartcard.Disposition) error {
 	c.card.mu.Lock()
 	defer c.card.mu.Unlock()
 	if c.closed {
 		return errors.New("fakeyk: connection is closed")
 	}
-	c.closed = true
 	if c.removed {
+		c.closed = true
 		return nil
 	}
+	if c.card.pcscProfile == PCSCProfileLinuxPCSCLite && d != smartcard.LeaveCard &&
+		c.card.transaction != nil && c.card.transaction != c {
+		return notModeled("closing with reset/unpower while another connection holds a transaction on pcsc-lite")
+	}
+	c.closed = true
 	c.card.conns = slices.DeleteFunc(c.card.conns, func(other *conn) bool { return other == c })
 	held := c.card.transaction == c
 	if held {
 		c.card.transaction = nil
 	}
 	// macOS PC/SC ignores ResetCard/UnpowerCard if the connection still holds a transaction.
-	if d != piv.LeaveCard && !held {
+	//
+	// ASSUMPTION (unverified on hardware): Linux pcsc-lite honors ResetCard and
+	// UnpowerCard on SCardDisconnect even while the closing connection holds a
+	// transaction, clearing volatile state and invalidating peer connections.
+	// Basis: pcsc-lite SCardDisconnect releases any held transaction before applying
+	// the requested card disposition.
+	// Verify with: open two shared connections on Linux pcsc-lite, Begin() on conn1,
+	// Close(ResetCard) without End(), then Transmit on conn2 expecting SCARD_W_RESET_CARD.
+	if d != smartcard.LeaveCard && (!held || c.card.pcscProfile == PCSCProfileLinuxPCSCLite) {
 		c.card.session = session{}
 		for _, other := range c.card.conns {
 			other.reset = true
@@ -647,7 +744,8 @@ var (
 	aidOTP        = []byte{0xa0, 0x00, 0x00, 0x05, 0x27, 0x20, 0x01}
 	aidManagement = []byte{0xa0, 0x00, 0x00, 0x05, 0x27, 0x47, 0x11, 0x17}
 	aidOpenPGP    = []byte{0xd2, 0x76, 0x00, 0x01, 0x24, 0x01}
-	// aidNone is an unknown AID used by tests to exercise failed SELECTs.
+	// aidNone is an unknown AID that returns SW 6A82 on real hardware,
+	// exercising failedSelectDeselects.
 	aidNone = []byte{0xa0, 0x00, 0x00, 0x03, 0x09}
 )
 
