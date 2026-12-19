@@ -55,6 +55,11 @@ func (creds *credentials) update(c command) {
 		creds.pin = unpad(c.data[8:])
 	case c.ins == insSetManagementKey && len(c.data) > 3:
 		creds.managementKey = bytes.Clone(c.data[3:])
+	case c.ins == insSetPINRetries:
+		// Setting the retry limits also resets the PIN and PUK to their
+		// factory defaults.
+		creds.pin = "123456"
+		creds.puk = "12345678"
 	case c.ins == insReset:
 		creds.pin = "123456"
 		creds.puk = "12345678"

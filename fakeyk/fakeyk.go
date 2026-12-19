@@ -76,8 +76,8 @@ type Firmware struct {
 	// attestation certificate (5FFF01), or nil for non-FIPS firmware.
 	fipsOID []byte
 
-	// formFactor is the form factor byte included in attestation certificates,
-	// or 0 if omitted.
+	// formFactor is the form factor byte included in attestation certificates
+	// and READ CONFIG (tag 04), or 0 if omitted.
 	formFactor byte
 	// attestationCA reports whether the attestation certificate includes the
 	// BasicConstraints CA:TRUE extension.
@@ -90,6 +90,15 @@ type Firmware struct {
 	// moreZero reports whether SW2 is 0x00 (instead of 0xff) in a 0x61xx
 	// status word when more than 255 response bytes remain.
 	moreZero bool
+	// framing describes the measured APDU framing and parameter validation:
+	// extended (case 2E and 4E) APDUs; truncation of a response to a short Le
+	// with SW 61xx; GET RESPONSE ignoring P1 and P2, and answering SW 6A80
+	// when nothing is pending; SELECT answering SW 6D00 for P1 and P2 other
+	// than 04 00; GET DATA answering SW 6A82 for other P1 and P2, BER
+	// long-form and truncated selectors, and 7F61; and GET METADATA ignoring
+	// P1 and answering SW 6A88 for references 00, 96, and 99. Without it,
+	// these cases fail with ErrNotModeled.
+	framing feature
 
 	// serialInPIV reports whether the PIV applet supports GET SERIAL;
 	// otherwise the serial number must be read from the OTP applet.
@@ -144,11 +153,85 @@ type Firmware struct {
 	// longPIN requires new PINs and PUKs to be 8 characters.
 	longPIN bool
 	// pinComplexity reports whether new PINs and PUKs equal to the default
-	// PUK or consisting of a single repeated byte are rejected with SW 6985.
+	// PUK or consisting of a single repeated byte are rejected with SW 6985
+	// (READ CONFIG tag 16).
 	pinComplexity bool
 	// functionNotSupported returns SW 6A81 instead of 6D00 when GET METADATA
 	// is unsupported.
 	functionNotSupported bool
+
+	// rsa1024, rsa2048, rsa3072, and rsa4096 describe RSA keys of each size;
+	// generating an unsupported size returns SW 6A80.
+	rsa1024, rsa2048, rsa3072, rsa4096 feature
+	// mlkem describes ML-KEM-768 and ML-KEM-1024 keys; generating an
+	// unsupported one returns SW 6A80.
+	mlkem feature
+	// ecdh describes key agreement (GENERAL AUTHENTICATE with tag 85) with
+	// P-256, P-384, and X25519 keys.
+	ecdh feature
+	// importKey describes IMPORT ASYMMETRIC KEY (INS FE).
+	importKey feature
+	// moveDelete describes MOVE KEY and DELETE KEY (INS F6); unsupported
+	// firmware returns SW 6D00.
+	moveDelete feature
+	// setPINRetries describes SET PIN RETRIES (INS FA); unsupported firmware
+	// returns SW 6D00.
+	setPINRetries feature
+	// oneWayMgmtAuth describes completing one-way management key
+	// authentication: after 7C{81 00} returns a challenge, 7C{82 <challenge
+	// encrypted with the management key>} authenticates with an empty 9000.
+	oneWayMgmtAuth feature
+
+	// hsmauth, oath, and fido describe whether SELECT of the YubiHSM Auth,
+	// OATH, and FIDO applications succeeds; an unsupported application
+	// returns SW 6A82.
+	hsmauth, oath, fido feature
+
+	// attestSubject and attestIssuer are the subject and issuer common names
+	// of the device attestation certificate (5FFF01), defaulting to
+	// "Yubico PIV Attestation" and "Yubico PIV Root CA Serial 263751". The
+	// issuer names the ephemeral default root CA, so a CA provided with
+	// WithAttestationCA replaces it.
+	attestSubject, attestIssuer string
+	// attestNotBefore and attestNotAfter are the validity of the device
+	// attestation certificate, which slot attestation certificates copy,
+	// defaulting to 2016-03-14 and 2052-04-17.
+	attestNotBefore, attestNotAfter time.Time
+
+	// readConfig describes the management application's device information
+	// (READ CONFIG), or nil if unmodeled.
+	readConfig *readConfigProfile
+}
+
+// feature describes a firmware capability whose absence matters: hardware
+// either was measured to reject it with a specific status word, or was not
+// measured at all.
+type feature uint8
+
+const (
+	// featureUnmodeled means real hardware behavior was not measured, so the
+	// command fails with ErrNotModeled. It is the zero value, so profiles fail
+	// closed unless they declare the capability.
+	featureUnmodeled feature = iota
+	// featureUnsupported means real hardware does not recognize the command,
+	// algorithm, or application; the status word depends on the command (see
+	// the Firmware field).
+	featureUnsupported
+	// featureSupported means real hardware performs the operation.
+	featureSupported
+)
+
+// readConfigProfile is the measured management application device
+// information (READ CONFIG) that does not follow from other Firmware fields,
+// laid out as on a YubiKey 5.7.4: pages 0 and 1 (page 0 ends with tag 10 =
+// 01), with pages 2 and 3 empty. The serial number (tag 02) comes from the
+// Card; the form factor (tag 04, formFactor), version (tag 05), and PIN
+// complexity flag (tag 16, pinComplexity) come from the Firmware.
+type readConfigProfile struct {
+	usbSupported uint16 // tag 01
+	usbEnabled   uint16 // tag 03
+	partNumber   string // tag 13
+	fipsCapable  uint16 // tag 14
 }
 
 // Supported firmware profiles.
@@ -210,6 +293,56 @@ var (
 		maxCommand:           3072,
 		storage:              51193,
 	}
+	// Firmware574 models a YubiKey 5C (USB-C keychain) with OTP and OATH
+	// disabled. Its identity, READ CONFIG, attestation certificate, storage,
+	// algorithms, applications, APDU framing, one-way management key
+	// authentication, and the IMPORT KEY, MOVE KEY, DELETE KEY, and SET PIN
+	// RETRIES commands follow hardware measurements (redacted in
+	// testdata/hardware/5.7.4.json). The PIN session rules (logout,
+	// wrongPINForgets, selectForgets, and commandsAgePIN) were not measured
+	// on this device and are inherited from [Firmware571].
+	Firmware574 = &Firmware{
+		version:              [3]byte{5, 7, 4},
+		formFactor:           0x03,
+		attestationCA:        true,
+		hsmauth:              featureSupported,
+		oath:                 featureUnsupported,
+		fido:                 featureUnsupported,
+		chunk:                256,
+		moreZero:             true,
+		framing:              featureSupported,
+		serialInPIV:          true,
+		metadata:             true,
+		aesManagementKey:     true,
+		tdesManagementKey:    true,
+		defaultManagementAlg: algAES192,
+		ed25519:              true,
+		x25519:               true,
+		pinPolicyNever:       true,
+		logout:               true,
+		wrongPINForgets:      true,
+		maxCommand:           3072,
+		storage:              51193,
+		rsa1024:              featureSupported,
+		rsa2048:              featureSupported,
+		rsa3072:              featureSupported,
+		rsa4096:              featureSupported,
+		mlkem:                featureUnsupported,
+		ecdh:                 featureSupported,
+		importKey:            featureSupported,
+		moveDelete:           featureSupported,
+		setPINRetries:        featureSupported,
+		oneWayMgmtAuth:       featureSupported,
+		attestSubject:        "YubiKey PIV Attestation",
+		attestIssuer:         "Yubico PIV Attestation B 1",
+		attestNotBefore:      time.Date(2024, 12, 1, 0, 0, 0, 0, time.UTC),
+		attestNotAfter:       time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
+		readConfig: &readConfigProfile{
+			usbSupported: 0x033f,
+			usbEnabled:   0x031e,
+			partNumber:   "78CLUFX5000P",
+		},
+	}
 	// Firmware574FIPS models a YubiKey 5C Nano FIPS with OTP disabled.
 	Firmware574FIPS = &Firmware{
 		version:              [3]byte{5, 7, 4},
@@ -262,7 +395,7 @@ var Firmware437NotSupported = func() *Firmware {
 
 // Firmwares returns all supported firmware profiles.
 func Firmwares() []*Firmware {
-	return []*Firmware{Firmware437, Firmware543FIPS, Firmware571, Firmware574FIPS, Firmware600Beta}
+	return []*Firmware{Firmware437, Firmware543FIPS, Firmware571, Firmware574, Firmware574FIPS, Firmware600Beta}
 }
 
 // FIPS reports whether this is a FIPS firmware profile.
@@ -294,6 +427,22 @@ func (f *Firmware) reported() []byte {
 		return []byte{0, 0, 1}
 	}
 	return f.version[:]
+}
+
+// rsaSupport returns the key size of RSA algorithm alg and whether the
+// firmware supports it.
+func (f *Firmware) rsaSupport(alg byte) (bits int, sup feature) {
+	switch alg {
+	case algRSA1024:
+		return 1024, f.rsa1024
+	case algRSA2048:
+		return 2048, f.rsa2048
+	case algRSA3072:
+		return 3072, f.rsa3072
+	case algRSA4096:
+		return 4096, f.rsa4096
+	}
+	return 0, featureUnmodeled
 }
 
 // PCSCProfile selects the OS PC/SC behavioral quirks modeled by a [Card].
@@ -582,10 +731,13 @@ func (b *backend) Connect(reader string, mode smartcard.ShareMode) (smartcard.Co
 			}
 		}
 		if len(c.conns) == 0 {
-			// ASSUMPTION (unverified on hardware): Linux pcsc-lite also powers down
-			// idle cards after PCSCLITE_POWER_OFF_GRACE_PERIOD (5s), so both profiles
-			// share the 5–8s window; pcsc-lite's exact upper bound is not yet
-			// hardware-probed.
+			// ASSUMPTION: Linux pcsc-lite also powers down idle cards after
+			// PCSCLITE_POWER_OFF_GRACE_PERIOD (5s), so both profiles share the
+			// 5–8s window. This is an approximation: on Linux pcsc-lite, hardware
+			// (H.idle_lifecycle, identical on 5.2.4, 5.7.4, and 5.7.4 FIPS) kept
+			// PIN verification across reconnects after 0s and 5s closed but
+			// cleared it after 2s, 8s, and 11s, a non-monotonic pattern of the
+			// OS stack rather than the firmware.
 			switch idle := c.now - c.idleSince; {
 			case idle >= idleLoses:
 				c.session = session{}
@@ -752,26 +904,6 @@ type session struct {
 	pivSession
 }
 
-type applet int
-
-const (
-	appletNone applet = iota
-	appletPIV
-	appletOTP
-	appletManagement
-	appletOpenPGP
-)
-
-var (
-	aidPIV        = []byte{0xa0, 0x00, 0x00, 0x03, 0x08}
-	aidOTP        = []byte{0xa0, 0x00, 0x00, 0x05, 0x27, 0x20, 0x01}
-	aidManagement = []byte{0xa0, 0x00, 0x00, 0x05, 0x27, 0x47, 0x11, 0x17}
-	aidOpenPGP    = []byte{0xd2, 0x76, 0x00, 0x01, 0x24, 0x01}
-	// aidNone is an unknown AID that returns SW 6A82 on real hardware,
-	// exercising failedSelectDeselects.
-	aidNone = []byte{0xa0, 0x00, 0x00, 0x03, 0x09}
-)
-
 // Status words.
 const (
 	swOK                   = 0x9000
@@ -790,188 +922,6 @@ const (
 	swInsNotSupported      = 0x6d00
 )
 
-// transmit processes a command APDU. The caller must hold c.mu.
-func (c *Card) transmit(cmd []byte) ([]byte, error) {
-	if len(cmd) < 4 {
-		return nil, notModeled("command APDU of %d bytes", len(cmd))
-	}
-	cla, ins, p1, p2 := cmd[0], cmd[1], cmd[2], cmd[3]
-	var data []byte
-	if len(cmd) > 5 {
-		lc := int(cmd[4])
-		if len(cmd) != 5+lc && len(cmd) != 6+lc {
-			return nil, notModeled("command APDU with Lc %d and %d bytes", lc, len(cmd))
-		}
-		data = cmd[5 : 5+lc]
-	}
-	if cla != 0x00 && cla != 0x10 {
-		return nil, notModeled("class byte %#02x", cla)
-	}
-
-	if ins == insGetResponse {
-		if c.pending == nil {
-			return nil, notModeled("GET RESPONSE with no response left")
-		}
-		return c.respond(nil, swOK), nil
-	}
-	c.pending = nil
-
-	if c.chain != nil || cla == 0x10 {
-		data = append(c.chain, data...)
-		c.chain = nil
-	}
-	if len(data) > c.fw.maxCommand {
-		// Real hardware rejects the chunk that pushes the command past maxCommand.
-		if ins != insPutData {
-			return nil, notModeled("command %#02x with %d bytes of data", ins, len(data))
-		}
-		return c.respond(nil, swWrongLength), nil
-	}
-	if cla == 0x10 {
-		c.chain = data
-		return c.respond(nil, swOK), nil
-	}
-
-	resp, sw, err := c.dispatch(ins, p1, p2, data)
-	if err != nil {
-		return nil, err
-	}
-	return c.respond(resp, sw), nil
-}
-
-// respond formats a response APDU, buffering any excess bytes in c.pending for
-// subsequent GET RESPONSE commands.
-func (c *Card) respond(data []byte, sw uint16) []byte {
-	if sw == swOK {
-		data = append(c.pending, data...)
-		c.pending = nil
-		if len(data) > c.fw.chunk {
-			c.pending = data[c.fw.chunk:]
-			data = data[:c.fw.chunk]
-			sw = swMoreData | uint16(len(c.pending))
-			if len(c.pending) > 0xff {
-				sw = swMoreData | 0xff
-				if c.fw.moreZero {
-					sw = swMoreData
-				}
-			}
-		}
-	}
-	resp := append([]byte{}, data...)
-	return append(resp, byte(sw>>8), byte(sw))
-}
-
-func (c *Card) dispatch(ins, p1, p2 byte, data []byte) ([]byte, uint16, error) {
-	if ins == insSelect {
-		return c.selectApplet(p1, p2, data)
-	}
-	switch c.applet {
-	case appletPIV:
-		return c.piv(ins, p1, p2, data)
-	case appletOTP:
-		switch {
-		case ins == 0x01 && p1 == 0x10 && len(data) == 0:
-			return be32(c.serial), swOK, nil
-		case ins == insVerify, ins == insGenerate:
-			return nil, swInsNotSupported, nil
-		}
-		return nil, 0, notModeled("OTP application instruction %#02x %#02x", ins, p1)
-	case appletManagement:
-		if ins == insReadConfig && p2 == 0x00 && len(data) == 0 && c.fw.prerelease {
-			return c.deviceInfo(p1)
-		}
-		if ins == insVerify || ins == insGetVersion {
-			return nil, swInsNotSupported, nil
-		}
-		return nil, 0, notModeled("management application instruction %#02x", ins)
-	case appletOpenPGP:
-		if ins == insGetVersion {
-			return nil, swInsNotSupported, nil
-		}
-		// OpenPGP uses different VERIFY key references than PIV, so PIV's empty
-		// VERIFY (P2=0x80) returns 6B00 (wrong P1/P2).
-		if ins == insVerify && p1 == 0x00 && p2 == 0x80 && len(data) == 0 {
-			return nil, 0x6b00, nil
-		}
-		return nil, 0, notModeled("OpenPGP application instruction %#02x", ins)
-	default:
-		if ins == insVerify || ins == insGenerate || ins == insGetVersion {
-			return nil, swInsNotSupported, nil
-		}
-		return nil, 0, notModeled("instruction %#02x with no application selected", ins)
-	}
-}
-
-func (c *Card) selectApplet(p1, p2 byte, aid []byte) ([]byte, uint16, error) {
-	if p1 != 0x04 || p2 != 0x00 {
-		return nil, 0, notModeled("SELECT with parameters %#02x %#02x", p1, p2)
-	}
-	switch {
-	case hasPrefix(aid, aidPIV):
-		if c.applet != appletPIV || c.fw.selectForgets {
-			c.pivSession = pivSession{}
-		}
-		c.applet = appletPIV
-		return []byte{
-			0x61, 0x11, 0x4f, 0x06, 0x00, 0x00, 0x10, 0x00, 0x01, 0x00,
-			0x79, 0x07, 0x4f, 0x05, 0xa0, 0x00, 0x00, 0x03, 0x08,
-		}, swOK, nil
-	case hasPrefix(aid, aidOTP) && c.fw.otp:
-		c.applet = appletOTP
-		c.pivSession = pivSession{}
-		// Trailing bytes are the OTP slot status from the reference YubiKey.
-		return append(c.fw.reported(), 0x01, 0x05, 0x00, 0x05, 0x0f, 0x00, 0x00), swOK, nil
-	case hasPrefix(aid, aidManagement):
-		c.applet = appletManagement
-		c.pivSession = pivSession{}
-		v := c.fw.reported()
-		return fmt.Appendf(nil, "Virtual mgr - FW version %d.%d.%d", v[0], v[1], v[2]), swOK, nil
-	case hasPrefix(aid, aidOpenPGP):
-		c.applet = appletOpenPGP
-		c.pivSession = pivSession{}
-		return nil, swOK, nil
-	case hasPrefix(aid, aidOTP), hasPrefix(aid, aidNone):
-		if c.fw.failedSelectDeselects {
-			c.applet = appletNone
-			c.pivSession = pivSession{}
-		}
-		return nil, swFileNotFound, nil
-	default:
-		return nil, 0, notModeled("SELECT of application %x", aid)
-	}
-}
-
-func hasPrefix(b, prefix []byte) bool {
-	return len(b) >= len(prefix) && string(b[:len(prefix)]) == string(prefix)
-}
-
 func be32(v uint32) []byte {
 	return []byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)}
-}
-
-// insReadConfig is the management applet instruction that returns a page of
-// device info.
-const insReadConfig = 0x1d
-
-// deviceInfo returns a page of management device info for pre-release firmware.
-// Page 0 advertises 3 additional pages; page 1 contains the version qualifier
-// TLV (version, release type, and iteration). Other fields and pages 2–3 are
-// not modeled.
-func (c *Card) deviceInfo(page byte) ([]byte, uint16, error) {
-	var info []byte
-	switch page {
-	case 0:
-		info = encodeTLV(0x02, be32(c.serial))
-		info = append(info, encodeTLV(0x05, c.fw.reported())...)
-		info = append(info, encodeTLV(0x10, []byte{3})...)
-	case 1:
-		const beta = 1
-		qualifier := encodeTLV(0x01, c.fw.version[:])
-		qualifier = append(qualifier, encodeTLV(0x02, []byte{beta})...)
-		qualifier = append(qualifier, encodeTLV(0x03, be32(1))...)
-		info = encodeTLV(0x19, qualifier)
-	default:
-		return nil, 0, notModeled("page %d of the device information", page)
-	}
-	return append([]byte{byte(len(info))}, info...), swOK, nil
 }

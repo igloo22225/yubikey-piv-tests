@@ -12,6 +12,7 @@ import (
 	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/binary"
@@ -26,23 +27,27 @@ import (
 const (
 	InsReadConfig, InsVerify, InsChangeReference, InsResetRetry byte = 0x1d, 0x20, 0x24, 0x2c
 	InsGenerate, InsAuthenticate, InsSelect, InsGetResponse     byte = 0x47, 0x87, 0xa4, 0xc0
-	InsGetData, InsPutData, InsGetMetadata, InsGetSerial        byte = 0xcb, 0xdb, 0xf7, 0xf8
-	InsAttest, InsReset, InsGetVersion, InsSetManagement        byte = 0xf9, 0xfb, 0xfd, 0xff
+	InsGetData, InsPutData, InsMoveDelete, InsGetMetadata       byte = 0xcb, 0xdb, 0xf6, 0xf7
+	InsGetSerial, InsAttest, InsSetPINRetries, InsReset         byte = 0xf8, 0xf9, 0xfa, 0xfb
+	InsGetVersion, InsImportKey, InsSetManagement               byte = 0xfd, 0xfe, 0xff
 
-	Alg3DES, AlgAES128, AlgAES192, AlgAES256      byte = 0x03, 0x08, 0x0a, 0x0c
-	AlgECCP256, AlgECCP384, AlgEd25519, AlgX25519 byte = 0x11, 0x14, 0xe0, 0xe1
-	AlgMLDSA44, AlgMLDSA65, AlgMLDSA87            byte = 0xe2, 0xe3, 0xe4
+	Alg3DES, AlgAES128, AlgAES192, AlgAES256       byte = 0x03, 0x08, 0x0a, 0x0c
+	AlgRSA1024, AlgRSA2048, AlgRSA3072, AlgRSA4096 byte = 0x06, 0x07, 0x05, 0x16
+	AlgECCP256, AlgECCP384, AlgEd25519, AlgX25519  byte = 0x11, 0x14, 0xe0, 0xe1
+	AlgMLDSA44, AlgMLDSA65, AlgMLDSA87             byte = 0xe2, 0xe3, 0xe4
+	AlgMLKEM768, AlgMLKEM1024                      byte = 0xe6, 0xe7
 
 	SlotAuthentication, SlotSignature, SlotKeyManagement, SlotCardAuthentication byte = 0x9a, 0x9c, 0x9d, 0x9e
 	KeyPIN, KeyPUK, KeyManagement                                                byte = 0x80, 0x81, 0x9b
 	PINPolicyNever, PINPolicyOnce, PINPolicyAlways                               byte = 0x01, 0x02, 0x03
 	TouchPolicyNever, TouchPolicyAlways, TouchPolicyCached                       byte = 0x01, 0x02, 0x03
+	OriginGenerated, OriginImported                                              byte = 0x01, 0x02
 
 	ObjPrintedInfo, ObjIrisImages, ObjPivmanData uint32 = 0x5fc109, 0x5fc121, 0x5fff00
 
-	SWOK, SWSecurityStatus, SWAuthMethodBlocked, SWConditionsNotMet uint16 = 0x9000, 0x6982, 0x6983, 0x6985
-	SWIncorrectData, SWFunctionNotSupported, SWFileNotFound         uint16 = 0x6a80, 0x6a81, 0x6a82
-	SWReferenceDataMissing, SWWrongParameters, SWInsNotSupported    uint16 = 0x6a88, 0x6b00, 0x6d00
+	SWOK, SWSecurityStatus, SWAuthMethodBlocked, SWConditionsNotMet                 uint16 = 0x9000, 0x6982, 0x6983, 0x6985
+	SWWrongLength, SWIncorrectData, SWFunctionNotSupported, SWFileNotFound          uint16 = 0x6700, 0x6a80, 0x6a81, 0x6a82
+	SWNotEnoughMemory, SWReferenceDataMissing, SWWrongParameters, SWInsNotSupported uint16 = 0x6a84, 0x6a88, 0x6b00, 0x6d00
 
 	DefaultPIN, DefaultPUK = "123456", "12345678"
 )
@@ -51,6 +56,9 @@ var (
 	AIDPIV         = []byte{0xa0, 0x00, 0x00, 0x03, 0x08}
 	AIDOTP         = []byte{0xa0, 0x00, 0x00, 0x05, 0x27, 0x20, 0x01, 0x01}
 	AIDManagement  = []byte{0xa0, 0x00, 0x00, 0x05, 0x27, 0x47, 0x11, 0x17}
+	AIDOATH        = []byte{0xa0, 0x00, 0x00, 0x05, 0x27, 0x21, 0x01}
+	AIDHSMAUTH     = []byte{0xa0, 0x00, 0x00, 0x05, 0x27, 0x21, 0x07, 0x01}
+	AIDFIDO        = []byte{0xa0, 0x00, 0x00, 0x06, 0x47, 0x2f, 0x00, 0x01}
 	AIDOpenPGP     = []byte{0xd2, 0x76, 0x00, 0x01, 0x24, 0x01}
 	DefaultMgmtKey = bytes.Repeat([]byte{1, 2, 3, 4, 5, 6, 7, 8}, 3)
 
@@ -60,6 +68,7 @@ var (
 
 	oidKeyPolicy = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 41482, 3, 8}
 	mgmtKeyLens  = map[byte]int{AlgAES128: 16, Alg3DES: 24, AlgAES192: 24, AlgAES256: 32}
+	rsaBits      = map[byte]int{AlgRSA1024: 1024, AlgRSA2048: 2048, AlgRSA3072: 3072, AlgRSA4096: 4096}
 	slotObjects  = map[byte]uint32{
 		SlotAuthentication: 0x5fc105, SlotSignature: 0x5fc10a,
 		SlotKeyManagement: 0x5fc10b, SlotCardAuthentication: 0x5fc101,
@@ -87,6 +96,9 @@ func SlotObjectID(slot byte) uint32 {
 }
 
 // Conn wraps a smartcard.Conn with minimal raw-APDU PIV test helpers.
+//
+// Methods taking a mgmtKey authenticate with it first unless it is nil, which
+// relies on the management key authentication already held by the session.
 type Conn struct {
 	conn                 smartcard.Conn
 	inTx, closed, hasVer bool
@@ -147,7 +159,10 @@ func (c *Conn) Close(d smartcard.Disposition) error {
 	return c.conn.Close(d)
 }
 
-func (c *Conn) rawTransmit(cmd []byte) ([]byte, uint16, error) {
+// RawTransmit sends cmd as a single literal APDU and splits off the status
+// word, without command chaining or GET RESPONSE continuations, so callers can
+// exercise exact framing: extended lengths, short Le truncation, and 61xx.
+func (c *Conn) RawTransmit(cmd []byte) ([]byte, uint16, error) {
 	resp, err := c.conn.Transmit(cmd)
 	if err != nil {
 		return nil, 0, err
@@ -166,10 +181,10 @@ func (c *Conn) Transmit(cmd []byte) ([]byte, uint16, error) {
 			return c.sendChained(cmd[0], cmd[1], cmd[2], cmd[3], cmd[7:7+lc])
 		}
 	}
-	out, sw, err := c.rawTransmit(cmd)
+	out, sw, err := c.RawTransmit(cmd)
 	for err == nil && sw>>8 == 0x61 {
 		var more []byte
-		more, sw, err = c.rawTransmit([]byte{0x00, InsGetResponse, 0x00, 0x00, byte(sw)})
+		more, sw, err = c.RawTransmit([]byte{0x00, InsGetResponse, 0x00, 0x00, byte(sw)})
 		if err == nil && len(more) == 0 && sw>>8 == 0x61 {
 			return nil, 0, fmt.Errorf("empty GET RESPONSE continuation (%04x)", sw)
 		}
@@ -186,7 +201,7 @@ func (c *Conn) sendChained(cla, ins, p1, p2 byte, data []byte) ([]byte, uint16, 
 	for len(data) > 0xff {
 		buf[0], buf[1], buf[2], buf[3], buf[4] = cla|0x10, ins, p1, p2, 0xff
 		copy(buf[5:], data[:0xff])
-		if out, sw, err := c.rawTransmit(buf[:]); err != nil || sw != SWOK {
+		if out, sw, err := c.RawTransmit(buf[:]); err != nil || sw != SWOK {
 			return out, sw, err
 		}
 		data = data[0xff:]
@@ -216,6 +231,18 @@ func (c *Conn) SelectApplet(aid []byte) ([]byte, uint16, error) {
 }
 func (c *Conn) SelectPIV() error { _, err := c.sendSW(InsSelect, 0x04, 0x00, AIDPIV, 0); return err }
 func (c *Conn) Ping() error      { _, err := c.sendSW(InsGetVersion, 0x00, 0x00, nil, 0); return err }
+
+// SelectManagement selects the Management applet and returns its version
+// string. Callers must reselect PIV before sending further PIV commands.
+func (c *Conn) SelectManagement() ([]byte, error) {
+	return c.sendSW(InsSelect, 0x04, 0x00, AIDManagement, 0)
+}
+
+// ReadConfig reads device info page from the selected Management applet and
+// returns the raw page and status word.
+func (c *Conn) ReadConfig(page byte) ([]byte, uint16, error) {
+	return c.send(InsReadConfig, page, 0x00, nil)
+}
 
 func (c *Conn) queryApplet(aid []byte, ins, p1 byte) ([]byte, error) {
 	if _, err := c.sendSW(InsSelect, 0x04, 0x00, aid, 0); err != nil {
@@ -395,17 +422,18 @@ func (c *Conn) mgmtKeyAlg() (byte, bool, error) {
 
 func (c *Conn) MgmtKeyAlg() (byte, error) { alg, _, err := c.mgmtKeyAlg(); return alg, err }
 
-func (c *Conn) authMgmtAlg(alg byte, key []byte) error {
+func mgmtCipher(alg byte, key []byte) (cipher.Block, error) {
 	if want := mgmtKeyLens[alg]; want == 0 || len(key) != want {
-		return fmt.Errorf("management key length %d incompatible with alg %#02x", len(key), alg)
+		return nil, fmt.Errorf("management key length %d incompatible with alg %#02x", len(key), alg)
 	}
-	var block cipher.Block
-	var err error
 	if alg == Alg3DES {
-		block, err = des.NewTripleDESCipher(key)
-	} else {
-		block, err = aes.NewCipher(key)
+		return des.NewTripleDESCipher(key)
 	}
+	return aes.NewCipher(key)
+}
+
+func (c *Conn) authMgmtAlg(alg byte, key []byte) error {
+	block, err := mgmtCipher(alg, key)
 	if err != nil {
 		return err
 	}
@@ -447,6 +475,38 @@ func (c *Conn) AuthMgmt(key []byte) error {
 	return c.authMgmtAlg(alg, key)
 }
 
+func (c *Conn) authMgmtIfSet(key []byte) error {
+	if key == nil {
+		return nil
+	}
+	return c.AuthMgmt(key)
+}
+
+// AuthMgmtOneWay authenticates to the card with the management key using the
+// one-way flow: 7C{81 00} returns a challenge, and 7C{82 <encrypted challenge>}
+// must succeed with an empty response. The card does not prove the key.
+func (c *Conn) AuthMgmtOneWay(alg byte, key []byte) error {
+	block, err := mgmtCipher(alg, key)
+	if err != nil {
+		return err
+	}
+	resp, err := c.sendSW(InsAuthenticate, alg, KeyManagement, EncodeTLV(0x7c, EncodeTLV(0x81, nil)), 0)
+	if err != nil {
+		return err
+	}
+	challenge, err := tlvPath(resp, 0x7c, 0x81)
+	if err != nil || len(challenge) != block.BlockSize() {
+		return fmt.Errorf("invalid challenge: %v", err)
+	}
+	enc := make([]byte, len(challenge))
+	block.Encrypt(enc, challenge)
+	resp, err = c.sendSW(InsAuthenticate, alg, KeyManagement, EncodeTLV(0x7c, EncodeTLV(0x82, enc)), 0)
+	if err == nil && len(resp) != 0 {
+		return fmt.Errorf("unexpected one-way authentication response %x", resp)
+	}
+	return err
+}
+
 func (c *Conn) SetMgmtKey(oldKey, newKey []byte) error {
 	curAlg, fromMeta, err := c.mgmtKeyAlg()
 	if err != nil {
@@ -483,6 +543,21 @@ func (c *Conn) SetMgmtKey(oldKey, newKey []byte) error {
 	return SWError(lastSW)
 }
 
+// SetPINRetries sets the PIN and PUK retry limits, which also resets both to
+// their factory defaults. It verifies pin first unless it is empty.
+func (c *Conn) SetPINRetries(mgmtKey []byte, pin string, pinRetries, pukRetries byte) error {
+	if err := c.authMgmtIfSet(mgmtKey); err != nil {
+		return err
+	}
+	if pin != "" {
+		if err := c.VerifyPIN(pin); err != nil {
+			return err
+		}
+	}
+	_, err := c.sendSW(InsSetPINRetries, pinRetries, pukRetries, nil, 0)
+	return err
+}
+
 func ParseMLDSAPublicKey(alg byte, raw []byte) (crypto.PublicKey, error) {
 	switch alg {
 	case AlgMLDSA44:
@@ -514,6 +589,9 @@ func MLDSAPublicKeysEqual(a, b crypto.PublicKey) bool {
 }
 
 func parsePublicKey(alg byte, tlvs []TLV) (crypto.PublicKey, error) {
+	if bits := rsaBits[alg]; bits != 0 {
+		return parseRSAPublicKey(bits, tlvs)
+	}
 	if alg == AlgMLDSA44 || alg == AlgMLDSA65 || alg == AlgMLDSA87 {
 		if raw, ok := findTLV(tlvs, 0x87); ok {
 			return ParseMLDSAPublicKey(alg, raw)
@@ -547,17 +625,44 @@ func parsePublicKey(alg byte, tlvs []TLV) (crypto.PublicKey, error) {
 	}
 }
 
-func (c *Conn) GenerateKey(mgmtKey []byte, slot, alg, pinPolicy, touchPolicy byte) (crypto.PublicKey, error) {
-	if err := c.AuthMgmt(mgmtKey); err != nil {
-		return nil, err
+// parseRSAPublicKey parses the 81 modulus and 82 public exponent of an RSA key
+// whose modulus must be exactly bits long.
+func parseRSAPublicKey(bits int, tlvs []TLV) (crypto.PublicKey, error) {
+	n, okN := findTLV(tlvs, 0x81)
+	e, okE := findTLV(tlvs, 0x82)
+	if !okN || !okE {
+		return nil, errors.New("missing RSA public key tags 0x81/0x82")
 	}
-	body := EncodeTLV(0x80, []byte{alg})
+	if len(e) == 0 || len(e) > 4 {
+		return nil, fmt.Errorf("invalid RSA public exponent %x", e)
+	}
+	pub := &rsa.PublicKey{N: new(big.Int).SetBytes(n)}
+	if pub.N.BitLen() != bits {
+		return nil, fmt.Errorf("RSA modulus is %d bits, want %d", pub.N.BitLen(), bits)
+	}
+	for _, b := range e {
+		pub.E = pub.E<<8 | int(b)
+	}
+	return pub, nil
+}
+
+// appendPolicies appends the PIN and touch policy TLVs to b, omitting zero
+// policies so the card applies the slot defaults.
+func appendPolicies(b []byte, pinPolicy, touchPolicy byte) []byte {
 	if pinPolicy != 0 {
-		body = append(body, EncodeTLV(0xaa, []byte{pinPolicy})...)
+		b = append(b, EncodeTLV(0xaa, []byte{pinPolicy})...)
 	}
 	if touchPolicy != 0 {
-		body = append(body, EncodeTLV(0xab, []byte{touchPolicy})...)
+		b = append(b, EncodeTLV(0xab, []byte{touchPolicy})...)
 	}
+	return b
+}
+
+func (c *Conn) GenerateKey(mgmtKey []byte, slot, alg, pinPolicy, touchPolicy byte) (crypto.PublicKey, error) {
+	if err := c.authMgmtIfSet(mgmtKey); err != nil {
+		return nil, err
+	}
+	body := appendPolicies(EncodeTLV(0x80, []byte{alg}), pinPolicy, touchPolicy)
 	resp, err := c.sendSW(InsGenerate, 0x00, slot, EncodeTLV(0xac, body), 0)
 	if err != nil {
 		return nil, err
@@ -573,22 +678,55 @@ func (c *Conn) GenerateKey(mgmtKey []byte, slot, alg, pinPolicy, touchPolicy byt
 	return parsePublicKey(alg, tlvs)
 }
 
-// Sign signs msg (pre-hashed digest for ECDSA, raw message for Ed25519/ML-DSA)
-// with optional ML-DSA context ctx. If pub is non-nil, verifies the signature.
-func (c *Conn) Sign(slot, alg byte, pub crypto.PublicKey, msg []byte, ctx string) ([]byte, error) {
-	body := EncodeTLV(0x82, nil)
-	if ctx != "" {
-		body = append(body, EncodeTLV(0x87, []byte(ctx))...)
+// ImportECKey imports the private scalar into slot as a P-256 or P-384 key.
+// Zero policies are omitted so the card applies the slot defaults.
+func (c *Conn) ImportECKey(mgmtKey []byte, slot, alg byte, scalar []byte, pinPolicy, touchPolicy byte) error {
+	if err := c.authMgmtIfSet(mgmtKey); err != nil {
+		return err
 	}
-	resp, err := c.sendSW(InsAuthenticate, alg, slot, EncodeTLV(0x7c, append(body, EncodeTLV(0x81, msg)...)), 0)
+	body := appendPolicies(EncodeTLV(0x06, scalar), pinPolicy, touchPolicy)
+	_, err := c.sendSW(InsImportKey, alg, slot, body, 0)
+	return err
+}
+
+// MoveKey moves the key in slot src to slot dst.
+func (c *Conn) MoveKey(mgmtKey []byte, dst, src byte) error {
+	if err := c.authMgmtIfSet(mgmtKey); err != nil {
+		return err
+	}
+	_, err := c.sendSW(InsMoveDelete, dst, src, nil, 0)
+	return err
+}
+
+// DeleteKey deletes the key in slot by moving it to destination 0xff.
+func (c *Conn) DeleteKey(mgmtKey []byte, slot byte) error { return c.MoveKey(mgmtKey, 0xff, slot) }
+
+// generalAuth sends GENERAL AUTHENTICATE 7C{82 00, req} for the key in slot
+// and returns the value of the 82 response tag.
+func (c *Conn) generalAuth(slot, alg byte, req []byte) ([]byte, error) {
+	resp, err := c.sendSW(InsAuthenticate, alg, slot, EncodeTLV(0x7c, append(EncodeTLV(0x82, nil), req...)), 0)
 	if err != nil {
 		return nil, err
 	}
-	sig, err := tlvPath(resp, 0x7c, 0x82)
+	out, err := tlvPath(resp, 0x7c, 0x82)
 	if err != nil {
-		return nil, fmt.Errorf("malformed sign response: %v", err)
+		return nil, fmt.Errorf("malformed GENERAL AUTHENTICATE response: %v", err)
 	}
-	sig = bytes.Clone(sig)
+	return bytes.Clone(out), nil
+}
+
+// Sign signs msg (pre-hashed digest for ECDSA, raw message for Ed25519/ML-DSA)
+// with optional ML-DSA context ctx. If pub is non-nil, verifies the signature.
+// RSA keys sign with [Conn.RawRSAAuth].
+func (c *Conn) Sign(slot, alg byte, pub crypto.PublicKey, msg []byte, ctx string) ([]byte, error) {
+	var req []byte
+	if ctx != "" {
+		req = EncodeTLV(0x87, []byte(ctx))
+	}
+	sig, err := c.generalAuth(slot, alg, append(req, EncodeTLV(0x81, msg)...))
+	if err != nil {
+		return nil, err
+	}
 	switch k := pub.(type) {
 	case nil:
 	case *ecdsa.PublicKey:
@@ -610,10 +748,24 @@ func (c *Conn) Sign(slot, alg byte, pub crypto.PublicKey, msg []byte, ctx string
 	return sig, nil
 }
 
+// RawRSAAuth applies the raw RSA private key operation of slot to padded, a
+// block of exactly the modulus size, and returns the resulting block.
+func (c *Conn) RawRSAAuth(slot, alg byte, padded []byte) ([]byte, error) {
+	return c.generalAuth(slot, alg, EncodeTLV(0x81, padded))
+}
+
+// ECDH performs key agreement between the key in slot and peerPub, an
+// uncompressed NIST point or an X25519 u-coordinate, and returns the shared
+// secret.
+func (c *Conn) ECDH(slot, alg byte, peerPub []byte) ([]byte, error) {
+	return c.generalAuth(slot, alg, EncodeTLV(0x85, peerPub))
+}
+
 type KeyMeta struct {
 	Alg                    byte
 	Pub                    crypto.PublicKey
 	PINPolicy, TouchPolicy byte
+	Origin                 byte // OriginGenerated or OriginImported
 }
 
 func (c *Conn) KeyMetadata(slot byte) (KeyMeta, error) {
@@ -628,6 +780,9 @@ func (c *Conn) KeyMetadata(slot byte) (KeyMeta, error) {
 	if v, ok := findTLV(tlvs, 0x02); ok && len(v) == 2 {
 		m.PINPolicy, m.TouchPolicy = v[0], v[1]
 	}
+	if v, ok := findTLV(tlvs, 0x03); ok && len(v) == 1 {
+		m.Origin = v[0]
+	}
 	if v, ok := findTLV(tlvs, 0x04); ok {
 		pubTLVs, err := ParseTLVs(v)
 		if err != nil {
@@ -641,8 +796,8 @@ func (c *Conn) KeyMetadata(slot byte) (KeyMeta, error) {
 }
 
 type PINMeta struct {
-	Default   bool
-	Remaining int
+	Default               bool
+	MaxRetries, Remaining int
 }
 
 func (c *Conn) PINMetadata(ref byte) (PINMeta, error) {
@@ -655,7 +810,7 @@ func (c *Conn) PINMetadata(ref byte) (PINMeta, error) {
 		m.Default = v[0] != 0
 	}
 	if v, ok := findTLV(tlvs, 0x06); ok && len(v) == 2 {
-		m.Remaining = int(v[1])
+		m.MaxRetries, m.Remaining = int(v[0]), int(v[1])
 	}
 	return m, nil
 }
@@ -701,7 +856,7 @@ func (c *Conn) GetObject(id uint32) ([]byte, error) {
 }
 
 func (c *Conn) putObject(mgmtKey []byte, id uint32, data []byte) error {
-	if err := c.AuthMgmt(mgmtKey); err != nil {
+	if err := c.authMgmtIfSet(mgmtKey); err != nil {
 		return err
 	}
 	_, err := c.sendSW(InsPutData, 0x3f, 0xff, append(objTag(id), EncodeTLV(0x53, data)...), 0)

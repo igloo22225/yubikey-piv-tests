@@ -480,6 +480,18 @@ func TestReset(t *testing.T) {
 	})
 }
 
+// TestCredentialsSetPINRetries verifies that a successful SET PIN RETRIES,
+// which resets the PIN and PUK to their factory defaults, updates the tracked
+// credentials and keeps the management key.
+func TestCredentialsSetPINRetries(t *testing.T) {
+	creds := &credentials{pin: "abcdefgh", puk: "87654321", managementKey: bytes.Repeat([]byte{0x42}, 24)}
+	creds.update(command{cla: 0x00, ins: insSetPINRetries, p1: 4, p2: 5})
+	want := `PIN "123456", PUK "12345678", management key 424242424242424242424242424242424242424242424242`
+	if got := creds.String(); got != want {
+		t.Errorf("credentials after SET PIN RETRIES:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 // TestFinishUnused verifies that keys untouched during a run are not reset.
 func TestFinishUnused(t *testing.T) {
 	card := fakeyk.NewTest(t, fakeyk.Firmware571, testKey)

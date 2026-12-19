@@ -148,6 +148,7 @@ const (
 	insGetMetadata      = 0xf7
 	insGetSerial        = 0xf8
 	insAttest           = 0xf9
+	insSetPINRetries    = 0xfa
 	insReset            = 0xfb
 	insGetVersion       = 0xfd
 	insImportKey        = 0xfe

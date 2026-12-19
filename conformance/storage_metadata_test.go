@@ -89,6 +89,12 @@ func TestDiscoveryObject(t *testing.T) {
 	}
 }
 
+// TestMetadataAttestationAndUnmodeled checks GET METADATA of the attestation
+// key (F9) against the device attestation certificate, and of references
+// without a key: 00, 96, and 99 report SW 6A88 (reference data not found) on
+// firmware that models the measured parameter validation, and fail closed
+// elsewhere. References that hardware was not measured on, such as 7F, fail
+// closed on every firmware.
 func TestMetadataAttestationAndUnmodeled(t *testing.T) {
 	type profile struct {
 		name string
@@ -106,6 +112,7 @@ func TestMetadataAttestationAndUnmodeled(t *testing.T) {
 			getMetadata := func(ref byte) ([]byte, uint16, error) {
 				return yk.Transmit([]byte{0x00, pivtest.InsGetMetadata, 0x00, ref})
 			}
+			measured := measuredFraming(p.fw)
 
 			var unsupported uint16
 			switch {
@@ -165,11 +172,25 @@ func TestMetadataAttestationAndUnmodeled(t *testing.T) {
 				t.Errorf("GET METADATA f9 exponent = %x, want attestation certificate exponent %x", key[1].Value, e)
 			}
 
-			// 0x99 is a key reference outside the modeled retired-key slots
-			// (0x82-0x95). Real hardware's answer for it is unprobed, so the fake
-			// must refuse rather than guess.
-			if resp, sw, err := getMetadata(0x99); !errors.Is(err, fakeyk.ErrNotModeled) {
-				t.Errorf("GET METADATA 99 = %x, %04x, %v, want ErrNotModeled", resp, sw, err)
+			// The firmware ignores P1, as measured on 5.7.4 (B.metadata_pin.nonzero_p1).
+			cmd := []byte{0x00, pivtest.InsGetMetadata, 0x01, 0xf9}
+			if got, sw, err := yk.Transmit(cmd); measured && (err != nil || sw != pivtest.SWOK || !bytes.Equal(got, resp)) {
+				t.Errorf("GET METADATA f9 with P1 01 = %x, %04x, %v, want the P1 00 response", got, sw, err)
+			} else if !measured && !errors.Is(err, fakeyk.ErrNotModeled) {
+				t.Errorf("GET METADATA f9 with P1 01 = %x, %04x, %v, want ErrNotModeled", got, sw, err)
+			}
+
+			// 0x00, 0x96, and 0x99 hold no key (0x99 is past the retired key
+			// slots 0x82-0x95); 0x7f was never measured.
+			for _, ref := range []byte{0x00, 0x96, 0x99, 0x7f} {
+				resp, sw, err := getMetadata(ref)
+				if measured && ref != 0x7f {
+					if err != nil || sw != pivtest.SWReferenceDataMissing {
+						t.Errorf("GET METADATA %02x = %x, %04x, %v, want SW 6A88", ref, resp, sw, err)
+					}
+				} else if !errors.Is(err, fakeyk.ErrNotModeled) {
+					t.Errorf("GET METADATA %02x = %x, %04x, %v, want ErrNotModeled", ref, resp, sw, err)
+				}
 			}
 		})
 	}
@@ -251,6 +272,50 @@ func TestStorageExhaustion(t *testing.T) {
 			wantStoredObject(t, yk, "after reclaiming storage", spare, again)
 			for i, id := range fills {
 				wantStoredObject(t, yk, "after reclaiming storage", id, patternedValue(byte(i), fillSize))
+			}
+
+			// Real hardware deletes the object that a PUT DATA refused for
+			// lack of storage would have overwritten.
+			if err := yk.PutObject(key, spare, patternedValue(0xe3, exactFit+1)); !errors.Is(err, pivtest.SWError(swNotEnoughMemory)) {
+				t.Errorf("with storage full, overwriting %06x with %d bytes = %v, want SW 6A84", spare, exactFit+1, err)
+			}
+			wantStoredObject(t, yk, "after a refused overwrite", spare, nil)
+			for i, id := range fills {
+				wantStoredObject(t, yk, "after a refused overwrite", id, patternedValue(byte(i), fillSize))
+			}
+		})
+	}
+}
+
+// TestGetDataNotFound checks that GET DATA of a PIN-protected object without
+// the PIN reports SW 6982, and the requests that real 5.7.4 hardware answers
+// with SW 6A82 (file not found) even without the PIN: invalid P1/P2, which
+// are rejected before the PIN check, and 7F61, which is not stored. Firmware
+// that does not model the measured parameter validation fails closed on them.
+func TestGetDataNotFound(t *testing.T) {
+	printedInfo := []byte{0x5c, 0x03, 0x5f, 0xc1, 0x09}
+	for _, fw := range fakeyk.Firmwares() {
+		t.Run(fw.String(), func(t *testing.T) {
+			yk := fakeTarget(t, fw, 12345678, fakeyk.PCSCProfileMacOS).connect(t)
+			if resp, sw, err := yk.Transmit(shortAPDU(pivtest.InsGetData, 0x3f, 0xff, printedInfo)); err != nil || sw != pivtest.SWSecurityStatus {
+				t.Errorf("GET DATA 5FC109 without PIN = %x, %04x, %v, want SW 6982", resp, sw, err)
+			}
+			for _, tc := range []struct {
+				name   string
+				p1, p2 byte
+				data   []byte
+			}{
+				{"5FC109 with P1/P2 0000", 0x00, 0x00, printedInfo},
+				{"7F61", 0x3f, 0xff, []byte{0x5c, 0x02, 0x7f, 0x61}},
+			} {
+				resp, sw, err := yk.Transmit(shortAPDU(pivtest.InsGetData, tc.p1, tc.p2, tc.data))
+				if measuredFraming(fw) {
+					if err != nil || sw != pivtest.SWFileNotFound {
+						t.Errorf("GET DATA %s without PIN = %x, %04x, %v, want SW 6A82", tc.name, resp, sw, err)
+					}
+				} else if !errors.Is(err, fakeyk.ErrNotModeled) {
+					t.Errorf("GET DATA %s without PIN = %x, %04x, %v, want ErrNotModeled", tc.name, resp, sw, err)
+				}
 			}
 		})
 	}

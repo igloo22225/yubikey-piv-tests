@@ -7,6 +7,7 @@ package fakeyk
 
 import (
 	"bytes"
+	"cmp"
 	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
@@ -39,28 +40,36 @@ const (
 	insGetResponse     = 0xc0
 	insGetData         = 0xcb
 	insPutData         = 0xdb
+	insMoveDelete      = 0xf6
 	insGetMetadata     = 0xf7
 	insGetSerial       = 0xf8
 	insAttest          = 0xf9
+	insSetPINRetries   = 0xfa
 	insReset           = 0xfb
 	insGetVersion      = 0xfd
+	insImportKey       = 0xfe
 	insSetManagement   = 0xff
 )
 
 // Algorithms.
 const (
-	alg3DES    = 0x03
-	algRSA2048 = 0x07
-	algAES128  = 0x08
-	algAES192  = 0x0a
-	algAES256  = 0x0c
-	algECCP256 = 0x11
-	algECCP384 = 0x14
-	algEd25519 = 0xe0
-	algX25519  = 0xe1
-	algMLDSA44 = 0xe2
-	algMLDSA65 = 0xe3
-	algMLDSA87 = 0xe4
+	alg3DES      = 0x03
+	algRSA3072   = 0x05
+	algRSA1024   = 0x06
+	algRSA2048   = 0x07
+	algAES128    = 0x08
+	algAES192    = 0x0a
+	algAES256    = 0x0c
+	algECCP256   = 0x11
+	algECCP384   = 0x14
+	algRSA4096   = 0x16
+	algEd25519   = 0xe0
+	algX25519    = 0xe1
+	algMLDSA44   = 0xe2
+	algMLDSA65   = 0xe3
+	algMLDSA87   = 0xe4
+	algMLKEM768  = 0xe6
+	algMLKEM1024 = 0xe7
 )
 
 // Key references and policies.
@@ -85,7 +94,8 @@ const (
 const (
 	objectAttestation = 0x5fff01
 
-	maxTries = 3
+	// defaultTries is the factory PIN and PUK retry limit.
+	defaultTries = 3
 )
 
 // pinProtected lists PIV data object IDs that require PIN verification to read.
@@ -112,6 +122,12 @@ var (
 type pivState struct {
 	pin, puk           [8]byte
 	pinTries, pukTries int
+	// pinMaxTries and pukMaxTries are the retry limits that a correct PIN or
+	// PUK restores (set by SET PIN RETRIES).
+	pinMaxTries, pukMaxTries int
+	// customRetries reports whether SET PIN RETRIES changed the retry limits,
+	// after which GET METADATA of the PIN and PUK was not measured.
+	customRetries bool
 
 	managementKey []byte
 	managementAlg byte
@@ -138,6 +154,10 @@ type pivSession struct {
 	// witness is the random plaintext challenge sent encrypted to the host in
 	// step 1 of mutual management-key authentication.
 	witness []byte
+	// oneWayChallenge is the random plaintext challenge sent to the host in
+	// step 1 of one-way management-key authentication, for the host to return
+	// encrypted in the immediately following command (see pivCommand).
+	oneWayChallenge []byte
 }
 
 // pinAge tracks whether a PINPolicyAlways key can use the current PIN
@@ -160,11 +180,14 @@ type slot struct {
 	touchPolicy byte
 	origin      byte
 	key         privateKey
+	// moved reports whether MOVE KEY put the key in this slot. Hardware
+	// (E.move_delete) was measured only signing with and deleting a moved
+	// key, so its metadata and attestation fail closed.
+	moved bool
 }
 
-// privateKey is a slot key: either a crypto.Signer or an *ecdh.PrivateKey
-// (X25519 keys can be generated and reported in metadata/attestation, but ECDH
-// operations are not modeled).
+// privateKey is a slot key: a crypto.Signer, or an *ecdh.PrivateKey for
+// X25519 keys, which only perform key agreement (see ecdhAgreement).
 type privateKey interface {
 	Public() crypto.PublicKey
 }
@@ -184,8 +207,10 @@ func (c *Card) resetPIV() {
 	c.pivState = pivState{
 		pin:           defaultPIN,
 		puk:           defaultPUK,
-		pinTries:      maxTries,
-		pukTries:      maxTries,
+		pinTries:      defaultTries,
+		pukTries:      defaultTries,
+		pinMaxTries:   defaultTries,
+		pukMaxTries:   defaultTries,
 		managementKey: defaultManagementKey,
 		managementAlg: c.fw.defaultManagementAlg,
 		slots:         make(map[byte]*slot),
@@ -243,6 +268,11 @@ func (c *Card) piv(ins, p1, p2 byte, data []byte) ([]byte, uint16, error) {
 }
 
 func (c *Card) pivCommand(ins, p1, p2 byte, data []byte) ([]byte, uint16, error) {
+	// Only the command immediately after a one-way management key challenge
+	// can answer it, so every command consumes the challenge.
+	oneWayChallenge := c.oneWayChallenge
+	c.oneWayChallenge = nil
+
 	switch ins {
 	case insGetVersion:
 		return c.fw.reported(), swOK, nil
@@ -264,7 +294,7 @@ func (c *Card) pivCommand(ins, p1, p2 byte, data []byte) ([]byte, uint16, error)
 
 	case insAuthenticate:
 		if p2 == keyManagement {
-			return c.authenticateManagement(p1, data)
+			return c.authenticateManagement(p1, data, oneWayChallenge)
 		}
 		return c.authenticate(p1, p2, data)
 
@@ -291,6 +321,15 @@ func (c *Card) pivCommand(ins, p1, p2 byte, data []byte) ([]byte, uint16, error)
 
 	case insSetManagement:
 		return c.setManagementKey(p1, p2, data)
+
+	case insSetPINRetries:
+		return c.setPINRetries(p1, p2, data)
+
+	case insImportKey:
+		return c.importKey(p1, p2, data)
+
+	case insMoveDelete:
+		return c.moveDeleteKey(p1, p2, data)
 
 	case insReset:
 		if c.pinTries != 0 || c.pukTries != 0 {
@@ -364,7 +403,7 @@ func (c *Card) verify(p1, p2 byte, data []byte) ([]byte, uint16, error) {
 			}
 			return nil, wrong(c.pinTries), nil
 		}
-		c.pinTries = maxTries
+		c.pinTries = c.pinMaxTries
 		c.pinVerified = true
 		return nil, swOK, nil
 	}
@@ -375,9 +414,9 @@ func (c *Card) changeReference(p1, p2 byte, data []byte) ([]byte, uint16, error)
 	if p1 != 0x00 || (p2 != keyPIN && p2 != keyPUK) || len(data) != 16 {
 		return nil, 0, notModeled("CHANGE REFERENCE DATA with parameters %#02x %#02x and %d bytes", p1, p2, len(data))
 	}
-	ref, tries := &c.pin, &c.pinTries
+	ref, tries, maxTries := &c.pin, &c.pinTries, c.pinMaxTries
 	if p2 == keyPUK {
-		ref, tries = &c.puk, &c.pukTries
+		ref, tries, maxTries = &c.puk, &c.pukTries, c.pukMaxTries
 	}
 	old, new := [8]byte(data[:8]), [8]byte(data[8:])
 	if *tries == 0 {
@@ -429,8 +468,8 @@ func (c *Card) resetRetry(p1, p2 byte, data []byte) ([]byte, uint16, error) {
 		return nil, swConditionsNotMet, nil
 	}
 	c.pin = pin
-	c.pinTries = maxTries
-	c.pukTries = maxTries
+	c.pinTries = c.pinMaxTries
+	c.pukTries = c.pukMaxTries
 	return nil, swOK, nil
 }
 
@@ -441,10 +480,14 @@ func managementCipher(alg byte, key []byte) (cipher.Block, error) {
 	return aes.NewCipher(key)
 }
 
-// authenticateManagement handles mutual management-key authentication:
-// step 1 returns an encrypted witness; step 2 verifies the host's decrypted
-// witness and returns the encrypted host challenge.
-func (c *Card) authenticateManagement(alg byte, data []byte) ([]byte, uint16, error) {
+// authenticateManagement handles management-key authentication (GENERAL
+// AUTHENTICATE with key reference 9B). In mutual authentication, step 1
+// returns an encrypted witness, and step 2 verifies the host's decrypted
+// witness and returns the encrypted host challenge. In one-way
+// authentication, step 1 returns a plaintext challenge, and step 2 checks the
+// host's encryption of oneWayChallenge, the challenge returned by the
+// immediately preceding command, if any (see completeOneWayAuth).
+func (c *Card) authenticateManagement(alg byte, data, oneWayChallenge []byte) ([]byte, uint16, error) {
 	if alg != c.managementAlg {
 		return nil, swIncorrectData, nil
 	}
@@ -463,6 +506,7 @@ func (c *Card) authenticateManagement(alg byte, data []byte) ([]byte, uint16, er
 	}
 	witness, hasWitness := findTLV(objs, 0x80)
 	challenge, hasChallenge := findTLV(objs, 0x81)
+	response, hasResponse := findTLV(objs, 0x82)
 
 	switch {
 	case hasWitness && len(witness) == 0 && len(objs) == 1:
@@ -478,9 +522,13 @@ func (c *Card) authenticateManagement(alg byte, data []byte) ([]byte, uint16, er
 		// One-way authentication: host requests a challenge to encrypt itself.
 		c.witness = nil
 		c.managementAuth = false
-		random := make([]byte, n)
-		rand.Read(random)
-		return encodeTLV(0x7c, encodeTLV(0x81, random)), swOK, nil
+		c.oneWayChallenge = make([]byte, n)
+		rand.Read(c.oneWayChallenge)
+		return encodeTLV(0x7c, encodeTLV(0x81, c.oneWayChallenge)), swOK, nil
+
+	case hasResponse && len(objs) == 1:
+		// One-way authentication: host returns the encrypted challenge.
+		return c.completeOneWayAuth(block, oneWayChallenge, response)
 
 	case hasWitness && hasChallenge && len(objs) == 2 && c.witness != nil &&
 		len(witness) == n && len(challenge) == n:
@@ -498,7 +546,8 @@ func (c *Card) authenticateManagement(alg byte, data []byte) ([]byte, uint16, er
 	return nil, 0, notModeled("management key authentication with data %x", data)
 }
 
-// authenticate handles GENERAL AUTHENTICATE for private key signing.
+// authenticate handles GENERAL AUTHENTICATE with a slot's private key:
+// signatures (tag 81) and key agreement (tag 85).
 func (c *Card) authenticate(alg, key byte, data []byte) ([]byte, uint16, error) {
 	s := c.slots[key]
 	if s == nil || alg != s.alg {
@@ -520,6 +569,9 @@ func (c *Card) authenticate(alg, key byte, data []byte) ([]byte, uint16, error) 
 	if len(objs) >= 2 && objs[0].tag == 0x82 && len(objs[0].value) == 0 {
 		objs = objs[1:]
 	}
+	if len(objs) == 1 && objs[0].tag == 0x85 {
+		return c.ecdhAgreement(key, s, objs[0].value)
+	}
 	// ML-DSA signatures may include a context TLV before the message.
 	var context string
 	if _, ok := s.key.(*mldsa.PrivateKey); ok && len(objs) == 2 && objs[0].tag == 0x87 && len(objs[0].value) > 0 {
@@ -530,6 +582,9 @@ func (c *Card) authenticate(alg, key byte, data []byte) ([]byte, uint16, error) 
 		return nil, 0, notModeled("private key operation with data %x", data)
 	}
 	msg := objs[0].value
+	if k, ok := s.key.(*rsa.PrivateKey); ok {
+		return c.signRSA(key, s, k, msg)
+	}
 
 	switch k := s.key.(type) {
 	case *ecdsa.PrivateKey:
@@ -551,44 +606,8 @@ func (c *Card) authenticate(alg, key byte, data []byte) ([]byte, uint16, error) 
 		}
 	}
 
-	// Real hardware requires touch before checking PIN verification, so a
-	// missing PIN still prompts for touch before failing with 6982.
-	if s.touchPolicy != touchPolicyNever {
-		cached, err := c.touchIsCached(key, s)
-		if err != nil {
-			return nil, 0, err
-		}
-		if !cached {
-			touched := !c.untouched
-			if c.touchFunc != nil {
-				if touched, err = c.awaitTouch(); err != nil {
-					return nil, 0, err
-				}
-			}
-			if !touched {
-				return nil, swSecurityStatus, nil
-			}
-			c.touches++
-			if s.touchPolicy == touchPolicyCached {
-				c.touchCached, c.touchSlot, c.touchAt = true, key, c.now
-			}
-		}
-		if s.touchPolicy == touchPolicyCached {
-			c.touchUsed = c.now
-		}
-	}
-	switch s.pinPolicy {
-	case pinPolicyOnce:
-		if !c.pinVerified {
-			return nil, swSecurityStatus, nil
-		}
-	case pinPolicyAlways:
-		switch {
-		case !c.pinVerified, c.pinAge == pinStale:
-			return nil, swSecurityStatus, nil
-		case c.pinAge == pinUnknown:
-			return nil, 0, notModeled("PIN policy \"always\" with this command between VERIFY and the key")
-		}
+	if sw, err := c.authorizeKeyOp(key, s); sw != swOK || err != nil {
+		return nil, sw, err
 	}
 
 	var sig []byte
@@ -606,6 +625,51 @@ func (c *Card) authenticate(alg, key byte, data []byte) ([]byte, uint16, error) 
 		return nil, 0, err
 	}
 	return encodeTLV(0x7c, encodeTLV(0x82, sig)), swOK, nil
+}
+
+// authorizeKeyOp enforces the touch and PIN policies of slot s (key reference
+// key) for a private key operation, returning swOK if the operation may
+// proceed. Real hardware requires touch before checking PIN verification, so
+// a missing PIN still prompts for touch before failing with 6982.
+func (c *Card) authorizeKeyOp(key byte, s *slot) (uint16, error) {
+	if s.touchPolicy != touchPolicyNever {
+		cached, err := c.touchIsCached(key, s)
+		if err != nil {
+			return 0, err
+		}
+		if !cached {
+			touched := !c.untouched
+			if c.touchFunc != nil {
+				if touched, err = c.awaitTouch(); err != nil {
+					return 0, err
+				}
+			}
+			if !touched {
+				return swSecurityStatus, nil
+			}
+			c.touches++
+			if s.touchPolicy == touchPolicyCached {
+				c.touchCached, c.touchSlot, c.touchAt = true, key, c.now
+			}
+		}
+		if s.touchPolicy == touchPolicyCached {
+			c.touchUsed = c.now
+		}
+	}
+	switch s.pinPolicy {
+	case pinPolicyOnce:
+		if !c.pinVerified {
+			return swSecurityStatus, nil
+		}
+	case pinPolicyAlways:
+		switch {
+		case !c.pinVerified, c.pinAge == pinStale:
+			return swSecurityStatus, nil
+		case c.pinAge == pinUnknown:
+			return 0, notModeled("PIN policy \"always\" with this command between VERIFY and the key")
+		}
+	}
+	return swOK, nil
 }
 
 // touchCache is the validity window for TouchPolicyCached.
@@ -628,6 +692,14 @@ func (c *Card) touchIsCached(key byte, s *slot) (bool, error) {
 		return false, notModeled("touch policy \"cached\" more than %v after the touch, and less after the last signature", touchCache)
 	}
 	return false, nil
+}
+
+// clearTouchCache forgets a cached touch for slot key, whose key is being
+// replaced, deleted, or moved, so that a different key cannot reuse it.
+func (c *Card) clearTouchCache(key byte) {
+	if c.touchCached && c.touchSlot == key {
+		c.touchCached = false
+	}
 }
 
 // publicKeyData encodes a public key for GENERATE ASYMMETRIC KEY PAIR and
@@ -702,7 +774,14 @@ func (c *Card) generate(p1, p2 byte, data []byte) ([]byte, uint16, error) {
 	if s.pinPolicy == pinPolicyNever && !c.fw.pinPolicyNever {
 		return nil, swIncorrectData, nil
 	}
+	// rsaSup is featureUnmodeled for algorithms other than RSA, and for RSA
+	// sizes that the firmware leaves unmodeled, which fail closed below.
+	bits, rsaSup := c.fw.rsaSupport(s.alg)
 	switch {
+	case rsaSup == featureSupported:
+		s.key, err = rsa.GenerateKey(rand.Reader, bits)
+	case rsaSup == featureUnsupported:
+		return nil, swIncorrectData, nil
 	case s.alg == algECCP256:
 		s.key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	case s.alg == algECCP384:
@@ -719,12 +798,15 @@ func (c *Card) generate(p1, p2 byte, data []byte) ([]byte, uint16, error) {
 		s.key, err = mldsa.GenerateKey(mldsa.MLDSA87())
 	case s.alg == algEd25519, s.alg == algX25519, s.alg == algMLDSA44, s.alg == algMLDSA65, s.alg == algMLDSA87:
 		return nil, swIncorrectData, nil
+	case (s.alg == algMLKEM768 || s.alg == algMLKEM1024) && c.fw.mlkem == featureUnsupported:
+		return nil, swIncorrectData, nil
 	default:
 		return nil, 0, notModeled("key generation with algorithm %#02x on firmware %v", s.alg, c.fw)
 	}
 	if err != nil {
 		return nil, 0, err
 	}
+	c.clearTouchCache(p2)
 	c.slots[p2] = s
 	return encodeTLV(0x7f49, publicKeyData(s.key.Public())), swOK, nil
 }
@@ -747,16 +829,27 @@ func (f *Firmware) defaultPolicies(slot byte) (pin, touch byte) {
 }
 
 func (c *Card) getData(p1, p2 byte, data []byte) ([]byte, uint16, error) {
-	if p1 != 0x3f || p2 != 0xff {
-		return nil, 0, notModeled("GET DATA with parameters %#02x %#02x", p1, p2)
-	}
-	if bytes.Equal(data, []byte{0x5c, 0x01, 0x7e}) {
-		return discoveryObject, swOK, nil
-	}
-	if len(data) != 5 || data[0] != 0x5c || data[1] != 0x03 {
+	if len(data) < 2 || data[0] != 0x5c {
 		return nil, 0, notModeled("GET DATA with data %x", data)
 	}
-	id := uint32(data[2])<<16 | uint32(data[3])<<8 | uint32(data[4])
+	tag := data[2:]
+	switch {
+	// With Firmware.framing, hardware answers "not found" for other
+	// parameters (before checking the PIN of a protected object), for BER
+	// long-form selector lengths, and for truncated selectors.
+	case p1 != 0x3f || p2 != 0xff, data[1] >= 0x80, len(tag) < int(data[1]):
+		return c.framingStatus(swFileNotFound, "GET DATA with parameters %#02x %#02x and data %x", p1, p2, data)
+	case len(tag) > int(data[1]):
+		return nil, 0, notModeled("GET DATA with data %x", data)
+	case bytes.Equal(tag, []byte{0x7e}):
+		return discoveryObject, swOK, nil
+	case bytes.Equal(tag, []byte{0x7f, 0x61}):
+		// The Biometric Information Templates Group Template is not stored.
+		return c.framingStatus(swFileNotFound, "GET DATA of 7F61")
+	case len(tag) != 3:
+		return nil, 0, notModeled("GET DATA with data %x", data)
+	}
+	id := uint32(tag[0])<<16 | uint32(tag[1])<<8 | uint32(tag[2])
 	if id == objectAttestation {
 		return encodeTLV(0x53, encodeTLV(0x70, c.attestCert)), swOK, nil
 	}
@@ -803,8 +896,7 @@ func (c *Card) putData(p1, p2 byte, data []byte) ([]byte, uint16, error) {
 				continue
 			}
 			// Trigger the modeled YubiKey 4 crash bug (see ErrCrashed).
-			delete(c.objects, id)
-			c.objectOrder = slices.Delete(c.objectOrder, at, at+1)
+			c.deleteObject(id, at)
 			c.crashedObjects = true
 			return nil, 0, c.crash("PUT DATA of object %06x (%d bytes), which has object %06x (%d bytes) after it, on firmware %v",
 				id, len(old), later, len(c.objects[later]), c.fw)
@@ -812,8 +904,7 @@ func (c *Card) putData(p1, p2 byte, data []byte) ([]byte, uint16, error) {
 	}
 	if len(value) == 0 {
 		if replaces {
-			delete(c.objects, id)
-			c.objectOrder = slices.Delete(c.objectOrder, at, at+1)
+			c.deleteObject(id, at)
 		}
 		return nil, swOK, nil
 	}
@@ -825,6 +916,10 @@ func (c *Card) putData(p1, p2 byte, data []byte) ([]byte, uint16, error) {
 		used -= objectSize(old)
 	}
 	if used+objectSize(value) > c.fw.storage {
+		// Real hardware deletes the object that a refused overwrite replaces.
+		if replaces {
+			c.deleteObject(id, at)
+		}
 		return nil, swNotEnoughMemory, nil
 	}
 	if replaces {
@@ -835,6 +930,13 @@ func (c *Card) putData(p1, p2 byte, data []byte) ([]byte, uint16, error) {
 	return nil, swOK, nil
 }
 
+// deleteObject removes the stored object id, found at index at of
+// c.objectOrder.
+func (c *Card) deleteObject(id uint32, at int) {
+	delete(c.objects, id)
+	c.objectOrder = slices.Delete(c.objectOrder, at, at+1)
+}
+
 // objectSize returns the storage bytes consumed by a data object, including
 // the 7-byte on-card header overhead.
 func objectSize(value []byte) int {
@@ -842,8 +944,14 @@ func objectSize(value []byte) int {
 }
 
 func (c *Card) getMetadata(p1, p2 byte) ([]byte, uint16, error) {
-	if p1 != 0x00 {
-		return nil, 0, notModeled("GET METADATA with parameter %#02x", p1)
+	// With Firmware.framing, hardware ignores P1.
+	if p1 != 0x00 && c.fw.framing != featureSupported {
+		return nil, 0, notModeled("GET METADATA with parameter %#02x on firmware %v", p1, c.fw)
+	}
+	if (p2 == keyPIN || p2 == keyPUK) && c.customRetries {
+		// Hardware (C.set_pin_retries) was measured reporting the new retry
+		// limits only through VERIFY and CHANGE REFERENCE DATA.
+		return nil, 0, notModeled("GET METADATA of %#02x after SET PIN RETRIES", p2)
 	}
 	flag := func(b bool) []byte {
 		if b {
@@ -867,11 +975,11 @@ func (c *Card) getMetadata(p1, p2 byte) ([]byte, uint16, error) {
 	case p2 == keyPIN:
 		out = append(out, encodeTLV(0x01, []byte{0xff})...)
 		out = append(out, encodeTLV(0x05, flag(c.pin == defaultPIN))...)
-		out = append(out, encodeTLV(0x06, []byte{maxTries, byte(c.pinTries)})...)
+		out = append(out, encodeTLV(0x06, []byte{byte(c.pinMaxTries), byte(c.pinTries)})...)
 	case p2 == keyPUK:
 		out = append(out, encodeTLV(0x01, []byte{0xff})...)
 		out = append(out, encodeTLV(0x05, flag(c.puk == defaultPUK))...)
-		out = append(out, encodeTLV(0x06, []byte{maxTries, byte(c.pukTries)})...)
+		out = append(out, encodeTLV(0x06, []byte{byte(c.pukMaxTries), byte(c.pukTries)})...)
 	case p2 == keyAttestation:
 		out = slotData(&slot{
 			alg:         algRSA2048,
@@ -884,7 +992,19 @@ func (c *Card) getMetadata(p1, p2 byte) ([]byte, uint16, error) {
 		if s == nil {
 			return nil, swReferenceDataMissing, nil
 		}
+		if s.moved {
+			return nil, 0, notModeled("GET METADATA of a moved key in slot %#02x", p2)
+		}
+		if _, ok := s.key.(*rsa.PrivateKey); ok {
+			// Hardware (A.metadata) was measured reporting RSA metadata only
+			// for the attestation key (F9).
+			return nil, 0, notModeled("GET METADATA of an RSA key in slot %#02x", p2)
+		}
 		out = slotData(s, s.key.Public())
+	case p2 == 0x00, p2 == 0x96, p2 == 0x99:
+		// With Firmware.framing, hardware answers for these references that
+		// are not keys like for an empty slot.
+		return c.framingStatus(swReferenceDataMissing, "GET METADATA of %#02x", p2)
 	default:
 		return nil, 0, notModeled("GET METADATA of %#02x", p2)
 	}
@@ -929,9 +1049,16 @@ var (
 	oidBasicConstraints = asn1.ObjectIdentifier{2, 5, 29, 19}
 )
 
+// Device attestation certificate (5FFF01) defaults for firmware that does not
+// set its own (see Firmware.attestSubject and Firmware.attestNotBefore).
 var (
 	attestationNotBefore = time.Date(2016, 3, 14, 0, 0, 0, 0, time.UTC)
 	attestationNotAfter  = time.Date(2052, 4, 17, 0, 0, 0, 0, time.UTC)
+)
+
+const (
+	attestationSubject = "Yubico PIV Attestation"
+	attestationIssuer  = "Yubico PIV Root CA Serial 263751"
 )
 
 type attestationCA struct {
@@ -939,18 +1066,40 @@ type attestationCA struct {
 	signer crypto.Signer
 }
 
-// defaultAttestationCA is an ephemeral root CA shared across all Cards in the
-// process when WithAttestationCA is not provided.
-var defaultAttestationCA = sync.OnceValue(func() attestationCA {
+// attestationCAName identifies an ephemeral default attestation root CA.
+type attestationCAName struct {
+	commonName          string
+	notBefore, notAfter time.Time
+}
+
+// defaultAttestationCAs caches the ephemeral root CAs, shared across all Cards
+// in the process, that sign device attestation certificates when
+// WithAttestationCA is not provided.
+var defaultAttestationCAs = struct {
+	sync.Mutex
+	cas map[attestationCAName]attestationCA
+}{cas: make(map[attestationCAName]attestationCA)}
+
+// defaultAttestationCAFor returns the ephemeral root CA with common name
+// issuerCN and the given validity, generating its RSA-2048 key on first use.
+func defaultAttestationCAFor(issuerCN string, notBefore, notAfter time.Time) attestationCA {
+	name := attestationCAName{commonName: issuerCN, notBefore: notBefore, notAfter: notAfter}
+	defaultAttestationCAs.Lock()
+	defer defaultAttestationCAs.Unlock()
+	if ca, ok := defaultAttestationCAs.cas[name]; ok {
+		return ca
+	}
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		panic(err)
 	}
+	serial := make([]byte, 8)
+	rand.Read(serial)
 	tmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(263751),
-		Subject:               pkix.Name{CommonName: "Yubico PIV Root CA Serial 263751"},
-		NotBefore:             attestationNotBefore,
-		NotAfter:              attestationNotAfter,
+		SerialNumber:          new(big.Int).SetBytes(serial),
+		Subject:               pkix.Name{CommonName: issuerCN},
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
 		KeyUsage:              x509.KeyUsageCertSign,
 		BasicConstraintsValid: true,
 		IsCA:                  true,
@@ -963,38 +1112,47 @@ var defaultAttestationCA = sync.OnceValue(func() attestationCA {
 	if err != nil {
 		panic(err)
 	}
-	return attestationCA{cert: cert, signer: key}
-})
+	ca := attestationCA{cert: cert, signer: key}
+	defaultAttestationCAs.cas[name] = ca
+	return ca
+}
 
 // initAttestation creates the device attestation certificate (5FFF01), signed
-// by root/signer (or by defaultAttestationCA if both are nil).
+// by root/signer (or by the firmware's default CA if both are nil).
 func (c *Card) initAttestation(root *x509.Certificate, signer crypto.Signer) {
 	if (root == nil) != (signer == nil) {
 		panic("fakeyk: WithAttestationCA requires both root certificate and signer")
 	}
+	notBefore := cmp.Or(c.fw.attestNotBefore, attestationNotBefore)
+	notAfter := cmp.Or(c.fw.attestNotAfter, attestationNotAfter)
 	if root == nil {
-		ca := defaultAttestationCA()
+		ca := defaultAttestationCAFor(cmp.Or(c.fw.attestIssuer, attestationIssuer), notBefore, notAfter)
 		root, signer = ca.cert, ca.signer
 	}
+	// Real device certificates have a 64-bit serial number with its high bit
+	// set, which DER encodes in 9 bytes (a 00 sign byte and 8 bytes), as in
+	// the measured 761-byte 5.7.4 device certificate.
 	serial := make([]byte, 8)
 	rand.Read(serial)
+	serial[0] |= 0x80
 	tmpl := &x509.Certificate{
 		SerialNumber: new(big.Int).SetBytes(serial),
-		Subject:      pkix.Name{CommonName: "Yubico PIV Attestation"},
-		NotBefore:    attestationNotBefore,
-		NotAfter:     attestationNotAfter,
+		Subject:      pkix.Name{CommonName: cmp.Or(c.fw.attestSubject, attestationSubject)},
+		NotBefore:    notBefore,
+		NotAfter:     notAfter,
 		ExtraExtensions: []pkix.Extension{
 			{Id: oidFirmwareVersion, Value: c.fw.reported()},
 		},
+	}
+	// Real hardware places the FIPS mode extension before BasicConstraints.
+	if len(c.fw.fipsOID) > 0 {
+		tmpl.ExtraExtensions = append(tmpl.ExtraExtensions, pkix.Extension{Id: oidFIPSMode, Value: c.fw.fipsOID})
 	}
 	if c.fw.attestationCA {
 		// CA:TRUE, pathlen:0
 		tmpl.ExtraExtensions = append(tmpl.ExtraExtensions, pkix.Extension{
 			Id: oidBasicConstraints, Critical: true, Value: []byte{0x30, 0x06, 0x01, 0x01, 0xff, 0x02, 0x01, 0x00},
 		})
-	}
-	if len(c.fw.fipsOID) > 0 {
-		tmpl.ExtraExtensions = append(tmpl.ExtraExtensions, pkix.Extension{Id: oidFIPSMode, Value: c.fw.fipsOID})
 	}
 	// Clear SubjectKeyId on a shallow copy so x509.CreateCertificate does not
 	// inject an AuthorityKeyId extension into 5FFF01 (preserving baseline cert
@@ -1019,9 +1177,17 @@ func (c *Card) attest(p1, p2 byte) ([]byte, uint16, error) {
 	if s == nil {
 		return nil, swIncorrectData, nil
 	}
+	if s.moved {
+		return nil, 0, notModeled("attestation of a moved key in slot %#02x", p1)
+	}
 	switch s.key.(type) {
 	case *mldsa.PrivateKey:
 		return nil, 0, notModeled("attestation of an ML-DSA key")
+	case *rsa.PrivateKey:
+		return nil, 0, notModeled("attestation of an RSA key")
+	}
+	if s.origin == originImported {
+		return nil, 0, notModeled("attestation of an imported key")
 	}
 	serialNumber, err := asn1.Marshal(int64(c.serial))
 	if err != nil {
@@ -1031,13 +1197,16 @@ func (c *Card) attest(p1, p2 byte) ([]byte, uint16, error) {
 	if err != nil {
 		return nil, 0, err
 	}
+	// Slot certificates have a 16-byte serial number starting with 01, and
+	// copy the validity of the device attestation certificate.
 	certSerial := make([]byte, 16)
 	rand.Read(certSerial)
+	certSerial[0] = 0x01
 	tmpl := &x509.Certificate{
 		SerialNumber:       new(big.Int).SetBytes(certSerial),
 		Subject:            pkix.Name{CommonName: fmt.Sprintf("YubiKey PIV Attestation %02x", p1)},
-		NotBefore:          attestationNotBefore,
-		NotAfter:           attestationNotAfter,
+		NotBefore:          parent.NotBefore,
+		NotAfter:           parent.NotAfter,
 		SignatureAlgorithm: x509.SHA256WithRSA,
 		ExtraExtensions: []pkix.Extension{
 			{Id: oidFirmwareVersion, Value: c.fw.reported()},

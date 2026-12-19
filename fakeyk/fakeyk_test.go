@@ -37,17 +37,39 @@ func TestNotModeled(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, cmd := range [][]byte{
-			{0x00, 0xf6, 0xff, 0x9a, 0x00},            // MOVE KEY
-			{0x00, 0xfe, 0x11, 0x9a, 0x00},            // IMPORT KEY
 			{0x00, 0xee, 0x00, 0x00, 0x00},            // unmodeled instruction
 			{0x00, insReset, 0x00, 0x00, 0x00},        // RESET while PIN/PUK not blocked
-			{0x00, insGetResponse, 0x00, 0x00, 0x00},  // GET RESPONSE with no pending data
 			{0x00, insVerify, 0x00, 0x96, 0x02, 3, 0}, // biometric VERIFY
 			{0x80, insGetVersion, 0x00, 0x00, 0x00},   // unsupported CLA
 			{0x00, insSelect, 0x04, 0x00, 0x02, 1, 2}, // unmodeled AID
+			{0x00, 0x70, 0x00, 0x00, 0x01},            // MANAGE CHANNEL
 		} {
 			if resp, err := conn.Transmit(cmd); !errors.Is(err, ErrNotModeled) {
 				t.Errorf("firmware %v: % x: got % x, %v, want ErrNotModeled", fw, cmd, resp, err)
+			}
+		}
+
+		// Commands answer with their measured status word only on profiles
+		// that declare the capability, and fail closed elsewhere.
+		for _, tc := range []struct {
+			name    string
+			cmd     []byte
+			feature feature
+			sw      []byte
+		}{
+			{"GET RESPONSE with nothing pending", []byte{0x00, insGetResponse, 0x00, 0x00, 0x00}, fw.framing, []byte{0x6a, 0x80}},
+			{"SELECT with P1 00", []byte{0x00, insSelect, 0x00, 0x00, 0x05, 0xa0, 0x00, 0x00, 0x03, 0x08}, fw.framing, []byte{0x6d, 0x00}},
+			{"GET DATA with P1 00", []byte{0x00, insGetData, 0x00, 0x00, 0x03, 0x5c, 0x01, 0x7e}, fw.framing, []byte{0x6a, 0x82}},
+			{"DELETE KEY without the management key", []byte{0x00, insMoveDelete, 0xff, 0x9a, 0x00}, fw.moveDelete, []byte{0x69, 0x82}},
+			{"IMPORT KEY without the management key", []byte{0x00, insImportKey, algECCP256, 0x9a, 0x00}, fw.importKey, []byte{0x69, 0x82}},
+		} {
+			resp, err := conn.Transmit(tc.cmd)
+			if tc.feature != featureSupported {
+				if !errors.Is(err, ErrNotModeled) {
+					t.Errorf("firmware %v: %s: got % x, %v, want ErrNotModeled", fw, tc.name, resp, err)
+				}
+			} else if err != nil || !bytes.Equal(resp, tc.sw) {
+				t.Errorf("firmware %v: %s: got % x, %v, want SW % x", fw, tc.name, resp, err, tc.sw)
 			}
 		}
 	}

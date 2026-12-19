@@ -218,6 +218,7 @@ var attestationProfiles = map[*fakeyk.Firmware]attestationProfile{
 	fakeyk.Firmware437:     {version: []byte{4, 3, 7}},
 	fakeyk.Firmware543FIPS: {version: []byte{5, 4, 3}, formFactor: []byte{0x84}, fipsMode: []byte{0x02, 0x01, 0x07}, ca: true},
 	fakeyk.Firmware571:     {version: []byte{5, 7, 1}, formFactor: []byte{0x05}, ca: true},
+	fakeyk.Firmware574:     {version: []byte{5, 7, 4}, formFactor: []byte{0x03}, ca: true},
 	fakeyk.Firmware574FIPS: {version: []byte{5, 7, 4}, formFactor: []byte{0x84}, fipsMode: []byte{0x02, 0x01, 0x08}, ca: true},
 	// Pre-release firmware reports version 0.0.1 from its applets.
 	fakeyk.Firmware600Beta: {version: []byte{0, 0, 1}, formFactor: []byte{0x05}, ca: true},
