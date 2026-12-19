@@ -559,7 +559,13 @@ func (c *Card) authenticate(alg, key byte, data []byte) ([]byte, uint16, error) 
 			return nil, 0, err
 		}
 		if !cached {
-			if c.untouched {
+			touched := !c.untouched
+			if c.touchFunc != nil {
+				if touched, err = c.awaitTouch(); err != nil {
+					return nil, 0, err
+				}
+			}
+			if !touched {
 				return nil, swSecurityStatus, nil
 			}
 			c.touches++

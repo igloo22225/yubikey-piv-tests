@@ -23,6 +23,7 @@
 package fakeyk
 
 import (
+	"context"
 	"crypto"
 	"crypto/x509"
 	"errors"
@@ -309,6 +310,7 @@ type cardOptions struct {
 	attestRoot   *x509.Certificate
 	attestSigner crypto.Signer
 	pcscProfile  PCSCProfile
+	touchFunc    func(context.Context) bool
 }
 
 // Option configures a [Card] created by [New] or [NewTest].
@@ -338,8 +340,8 @@ type Card struct {
 	pcscProfile PCSCProfile
 
 	mu sync.Mutex
-	// released is broadcast when a transaction ends or a connection closes or
-	// becomes unusable.
+	// released is broadcast when a transaction ends, a connection closes or
+	// becomes unusable, or a touch function returns.
 	released *sync.Cond
 	conns    []*conn
 	// transaction is the connection currently holding a transaction, if any.
@@ -348,6 +350,15 @@ type Card struct {
 	unplugged   bool
 	touches     int
 	crashes     []string
+
+	// touchFunc models touch prompts if non-nil (see SetTouchFunc).
+	touchFunc func(context.Context) bool
+	// inCommand is the connection running a command, if any. Other goroutines
+	// observe it only while touchFunc runs, and it keeps their commands and
+	// transactions waiting (see conn.wait).
+	inCommand *conn
+	// touchCancel cancels the context of the running touchFunc, if any.
+	touchCancel context.CancelFunc
 
 	// now is the card's simulated clock, advanced only by Advance.
 	now time.Duration
@@ -373,6 +384,7 @@ func New(fw *Firmware, serial uint32, opts ...Option) *Card {
 		fw:          fw,
 		serial:      serial,
 		pcscProfile: o.pcscProfile,
+		touchFunc:   o.touchFunc,
 	}
 	c.released = sync.NewCond(&c.mu)
 	c.initAttestation(o.attestRoot, o.attestSigner)
@@ -438,10 +450,14 @@ func (c *Card) Touches() int {
 //
 // When touch is false, touch-requiring operations fail immediately with status
 // 6982 (the same status as a missing PIN), without real hardware's ~15s timeout.
+//
+// SetTouch removes any touch function installed by [Card.SetTouchFunc] or
+// [WithTouchFunc].
 func (c *Card) SetTouch(touch bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.untouched = !touch
+	c.touchFunc = nil
 }
 
 // Advance advances the card's simulated clock by d. The fake never reads the
@@ -467,7 +483,8 @@ const (
 
 // Unplug simulates physically removing the card: its reader disappears,
 // volatile state (selected applet and PIN verification) is cleared, and all
-// existing connections fail permanently.
+// existing connections fail permanently. The context of a running touch
+// function is canceled (see [Card.SetTouchFunc]).
 //
 // Exact post-removal error behavior is synthetic rather than hardware-verified,
 // since hardware tests do not physically unplug test keys.
@@ -481,6 +498,7 @@ func (c *Card) Unplug() {
 	}
 	c.conns = nil
 	c.transaction = nil
+	c.interruptTouch()
 	c.released.Broadcast()
 }
 
@@ -501,7 +519,9 @@ func (c *Card) Plug() {
 // [PCSCProfileMacOS]): exclusive connections prevent any other concurrent
 // connection, while shared connections share the card's session state
 // (selected applet and verified PIN). While one connection holds a
-// transaction, Begin and Transmit on other connections block. Closing with
+// transaction, Begin and Transmit on other connections block, and while a
+// command waits for a touch function (see [Card.SetTouchFunc]), Begin and
+// Transmit on all connections block. Closing with
 // [smartcard.ResetCard] or [smartcard.UnpowerCard] clears volatile state and
 // invalidates all other open connections until they close, unless the closing
 // connection still holds a transaction on [PCSCProfileMacOS] (which ignores
@@ -619,14 +639,14 @@ func (c *conn) usable(op string) error {
 	return nil
 }
 
-// wait blocks while another connection holds a transaction. The caller must
-// hold c.card.mu.
+// wait blocks while another connection holds a transaction or a command waits
+// for a touch function. The caller must hold c.card.mu.
 func (c *conn) wait(op string) error {
 	for {
 		if err := c.usable(op); err != nil {
 			return err
 		}
-		if c.card.transaction == nil || c.card.transaction == c {
+		if c.card.inCommand == nil && (c.card.transaction == nil || c.card.transaction == c) {
 			return nil
 		}
 		c.card.released.Wait()
@@ -662,6 +682,8 @@ func (c *conn) Transmit(cmd []byte) ([]byte, error) {
 	if err := c.wait("transmit"); err != nil {
 		return nil, err
 	}
+	c.card.inCommand = c
+	defer func() { c.card.inCommand = nil }()
 	resp, err := c.card.transmit(cmd)
 	if errors.Is(err, ErrCrashed) {
 		c.crashed = err
@@ -708,6 +730,7 @@ func (c *conn) Close(d smartcard.Disposition) error {
 	if len(c.card.conns) == 0 {
 		c.card.idleSince = c.card.now
 	}
+	c.card.interruptTouch()
 	c.card.released.Broadcast()
 	return nil
 }
