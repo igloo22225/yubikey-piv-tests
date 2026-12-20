@@ -15,9 +15,9 @@ import (
 // VERIFY and CHANGE REFERENCE DATA then report; where it is denied, it returns
 // SW 6985 and changes nothing. The fake accepts any counts that fit the 4-bit
 // retry counter of SW 63Cx (1 through 15). Zero or larger counts, command
-// data, missing authentication, any factory credential under
-// Firmware.fipsApprovedGate, and later GET METADATA of the PIN or PUK fail
-// closed.
+// data, missing authentication, a verified PIN that became blocked, any
+// factory credential under Firmware.fipsApprovedGate, and later GET METADATA
+// of the PIN or PUK fail closed.
 func (c *Card) setPINRetries(p1, p2 byte, data []byte) ([]byte, uint16, error) {
 	switch c.fw.setPINRetries {
 	case featureSupported, featureDenied:
@@ -29,6 +29,8 @@ func (c *Card) setPINRetries(p1, p2 byte, data []byte) ([]byte, uint16, error) {
 	switch {
 	case len(data) != 0:
 		return nil, 0, notModeled("SET PIN RETRIES with %d bytes of data", len(data))
+	case c.verifiedPINBlocked():
+		return nil, 0, notModeled("SET PIN RETRIES after a verified PIN became blocked")
 	case !c.managementAuth || !c.pinVerified:
 		return nil, 0, notModeled("SET PIN RETRIES without both management key and PIN verification")
 	case p1 == 0 || p2 == 0 || p1 > 15 || p2 > 15:
@@ -43,9 +45,10 @@ func (c *Card) setPINRetries(p1, p2 byte, data []byte) ([]byte, uint16, error) {
 	c.pinMaxTries, c.pinTries = int(p1), int(p1)
 	c.pukMaxTries, c.pukTries = int(p2), int(p2)
 	c.customRetries = true
-	// Verification of the replaced PIN does not carry over to the factory PIN.
-	// Hardware's next command was a wrong VERIFY, which clears verification
-	// anyway (wrongPINForgets).
+	// Verification of the replaced PIN does not carry over to the factory
+	// PIN; this fails closed, as hardware was not observed either way. Its
+	// next command was a wrong VERIFY, which clears verification only on
+	// firmware with wrongPINForgets, and no PIN status check followed.
 	c.pinVerified = false
 	c.pinAge = pinStale
 	return nil, swOK, nil

@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/igloo22225/yubikey-piv-tests/fakeyk"
@@ -81,26 +82,26 @@ func ecdhTarget(t *testing.T, fw *fakeyk.Firmware) (target, *pivtest.Conn) {
 }
 
 // TestECDHAgreement checks that key agreement with P-256, P-384, and X25519
-// keys generated on YubiKey 5.7.4 and 5.7.4 FIPS yields the shared secret the
-// host computes, and that 5.7.4 FIPS refuses to generate X25519 keys with
-// SW 6A80 (E.agree_x25519).
+// keys generated on every measured firmware yields the shared secret the host
+// computes, and that every measured firmware but non-FIPS 5.7.4 refuses to
+// generate X25519 keys with SW 6A80 (E.agree_x25519).
 func TestECDHAgreement(t *testing.T) {
-	for _, fw := range measured574 {
+	for _, fw := range measuredFirmwares {
 		for _, tt := range []struct {
 			name string
 			alg  byte
 			// refusedBy is the firmware whose GENERATE refuses the key with
-			// SW 6A80, or nil.
-			refusedBy *fakeyk.Firmware
+			// SW 6A80.
+			refusedBy []*fakeyk.Firmware
 		}{
 			{"P256", pivtest.AlgECCP256, nil},
 			{"P384", pivtest.AlgECCP384, nil},
-			{"X25519", pivtest.AlgX25519, fakeyk.Firmware574FIPS},
+			{"X25519", pivtest.AlgX25519, []*fakeyk.Firmware{fakeyk.Firmware524, fakeyk.Firmware542FIPS, fakeyk.Firmware543FIPS, fakeyk.Firmware574FIPS}},
 		} {
 			t.Run(fw.String()+"/"+tt.name, func(t *testing.T) {
 				_, yk := ecdhTarget(t, fw)
 				slot := pivtest.SlotKeyManagement
-				if fw == tt.refusedBy {
+				if slices.Contains(tt.refusedBy, fw) {
 					_, err := yk.GenerateKey(testKey, slot, tt.alg, pivtest.PINPolicyOnce, pivtest.TouchPolicyNever)
 					if !errors.Is(err, pivtest.SWError(pivtest.SWIncorrectData)) {
 						t.Errorf("GenerateKey(%02x, %s) = %v, want SW 6A80", slot, tt.name, err)

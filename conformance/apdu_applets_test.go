@@ -16,25 +16,31 @@ func shortAPDU(ins, p1, p2 byte, data []byte) []byte {
 	return append([]byte{0x00, ins, p1, p2, byte(len(data))}, data...)
 }
 
+// measuredFirmwares are the firmware profiles modeled on hardware reports
+// (testdata/hardware): 5.2.4, 5.4.2 FIPS, 5.4.3 FIPS, 5.7.4, and 5.7.4 FIPS.
+var measuredFirmwares = []*fakeyk.Firmware{
+	fakeyk.Firmware524, fakeyk.Firmware542FIPS, fakeyk.Firmware543FIPS, fakeyk.Firmware574, fakeyk.Firmware574FIPS,
+}
+
 // measured574 are the firmware profiles modeled on the 5.7.4 hardware reports
 // (testdata/hardware/5.7.4.json and 5.7.4-fips.json).
 var measured574 = []*fakeyk.Firmware{fakeyk.Firmware574, fakeyk.Firmware574FIPS}
 
 // measuredFraming reports whether fw models the APDU framing and parameter
-// validation measured on 5.7.4 hardware (Firmware.framing in fakeyk):
-// extended APDUs, short Le truncation with 61xx, GET RESPONSE without a
-// pending response or with nonzero P1/P2, and invalid SELECT, GET DATA, and
-// GET METADATA parameters and references. Other firmware fails closed with
-// fakeyk.ErrNotModeled in those cases.
+// validation measured on hardware (Firmware.framing in fakeyk): extended
+// APDUs, short Le truncation with 61xx, GET RESPONSE without a pending
+// response or with nonzero P1/P2, and invalid SELECT, GET DATA, and GET
+// METADATA parameters and references. Every measured profile does; legacy
+// firmware fails closed with fakeyk.ErrNotModeled in those cases.
 func measuredFraming(fw *fakeyk.Firmware) bool {
-	return slices.Contains(measured574, fw)
+	return slices.Contains(measuredFirmwares, fw)
 }
 
-// TestAPDUFraming checks command and response APDU framing on firmware 5.7.4
-// and 5.7.4 FIPS: short and extended lengths, Le truncation with 61xx,
-// command chaining, and GET RESPONSE, as measured on both keys.
+// TestAPDUFraming checks command and response APDU framing on every measured
+// firmware: short and extended lengths, Le truncation with 61xx, command
+// chaining, GET RESPONSE, and SELECT PIV with an FCP request (P2=04) or
+// invalid P1 or P2, as measured on each key (B and A.select.piv_* probes).
 func TestAPDUFraming(t *testing.T) {
-	version := []byte{0x05, 0x07, 0x04}
 	discovery := []byte{
 		0x7e, 0x12, 0x4f, 0x0b, 0xa0, 0x00, 0x00, 0x03, 0x08, 0x00, 0x00, 0x10,
 		0x00, 0x01, 0x00, 0x5f, 0x2f, 0x02, 0x40, 0x00,
@@ -48,59 +54,70 @@ func TestAPDUFraming(t *testing.T) {
 	getResponse := func(p1, p2, le byte) []byte {
 		return []byte{0x00, pivtest.InsGetResponse, p1, p2, le}
 	}
+	selectPIV := func(p1, p2 byte) []byte { return shortAPDU(pivtest.InsSelect, p1, p2, pivtest.AIDPIV) }
 
 	type exchange struct {
 		cmd  []byte
 		data []byte
 		sw   uint16
 	}
-	tests := []struct {
-		name      string
-		exchanges []exchange
-	}{
-		{"Case1", []exchange{
-			{[]byte{0x00, pivtest.InsGetVersion, 0x00, 0x00}, version, pivtest.SWOK},
-		}},
-		{"Case2FullLe", []exchange{
-			{getVersion(0x00), version, pivtest.SWOK},
-			{getVersion(0x40), version, pivtest.SWOK},
-		}},
-		{"Case2ShortLe", []exchange{
-			{getVersion(0x01), version[:1], 0x6102},
-			{getResponse(0x00, 0x00, 0x02), version[1:], pivtest.SWOK},
-		}},
-		{"Case4ShortLe", []exchange{
-			{getDiscovery(0x01), discovery[:1], 0x6113},
-			{getResponse(0x00, 0x00, 0x13), discovery[1:], pivtest.SWOK},
-			{getDiscovery(0x03), discovery[:3], 0x6111},
-			{getResponse(0x00, 0x00, 0x11), discovery[3:], pivtest.SWOK},
-		}},
-		{"Case2Extended", []exchange{
-			{[]byte{0x00, pivtest.InsGetVersion, 0x00, 0x00, 0x00, 0x01, 0x00}, version, pivtest.SWOK},
-		}},
-		{"Case4Extended", []exchange{
-			{[]byte{0x00, pivtest.InsGetData, 0x3f, 0xff, 0x00, 0x00, 0x03, 0x5c, 0x01, 0x7e, 0x01, 0x00}, discovery, pivtest.SWOK},
-		}},
-		{"CommandChaining", []exchange{
-			{[]byte{0x10, pivtest.InsGetData, 0x3f, 0xff, 0x02, 0x5c, 0x01}, nil, pivtest.SWOK},
-			{[]byte{0x00, pivtest.InsGetData, 0x3f, 0xff, 0x01, 0x7e}, discovery, pivtest.SWOK},
-		}},
-		{"GetResponseIdle", []exchange{
-			{getResponse(0x00, 0x00, 0x00), nil, pivtest.SWIncorrectData},
-		}},
-		{"GetResponseIgnoresP1P2", []exchange{
-			{getDiscovery(0x01), discovery[:1], 0x6113},
-			{getResponse(0x01, 0x00, 0x00), discovery[1:], pivtest.SWOK},
-			{getDiscovery(0x01), discovery[:1], 0x6113},
-			{getResponse(0x00, 0x01, 0x00), discovery[1:], pivtest.SWOK},
-		}},
-		{"GetResponseAfterOtherCommand", []exchange{
-			{getDiscovery(0x01), discovery[:1], 0x6113},
-			{getVersion(0x00), version, pivtest.SWOK},
-			{getResponse(0x00, 0x00, 0x00), nil, pivtest.SWIncorrectData},
-		}},
-	}
-	for _, fw := range measured574 {
+	for _, fw := range measuredFirmwares {
+		v := fw.Version()
+		version := []byte{byte(v.Major), byte(v.Minor), byte(v.Patch)}
+		tests := []struct {
+			name      string
+			exchanges []exchange
+		}{
+			{"Case1", []exchange{
+				{[]byte{0x00, pivtest.InsGetVersion, 0x00, 0x00}, version, pivtest.SWOK},
+			}},
+			{"Case2FullLe", []exchange{
+				{getVersion(0x00), version, pivtest.SWOK},
+				{getVersion(0x40), version, pivtest.SWOK},
+			}},
+			{"Case2ShortLe", []exchange{
+				{getVersion(0x01), version[:1], 0x6102},
+				{getResponse(0x00, 0x00, 0x02), version[1:], pivtest.SWOK},
+			}},
+			{"Case4ShortLe", []exchange{
+				{getDiscovery(0x01), discovery[:1], 0x6113},
+				{getResponse(0x00, 0x00, 0x13), discovery[1:], pivtest.SWOK},
+				{getDiscovery(0x03), discovery[:3], 0x6111},
+				{getResponse(0x00, 0x00, 0x11), discovery[3:], pivtest.SWOK},
+			}},
+			{"Case2Extended", []exchange{
+				{[]byte{0x00, pivtest.InsGetVersion, 0x00, 0x00, 0x00, 0x01, 0x00}, version, pivtest.SWOK},
+			}},
+			{"Case4Extended", []exchange{
+				{[]byte{0x00, pivtest.InsGetData, 0x3f, 0xff, 0x00, 0x00, 0x03, 0x5c, 0x01, 0x7e, 0x01, 0x00}, discovery, pivtest.SWOK},
+			}},
+			{"CommandChaining", []exchange{
+				{[]byte{0x10, pivtest.InsGetData, 0x3f, 0xff, 0x02, 0x5c, 0x01}, nil, pivtest.SWOK},
+				{[]byte{0x00, pivtest.InsGetData, 0x3f, 0xff, 0x01, 0x7e}, discovery, pivtest.SWOK},
+			}},
+			{"GetResponseIdle", []exchange{
+				{getResponse(0x00, 0x00, 0x00), nil, pivtest.SWIncorrectData},
+			}},
+			{"GetResponseIgnoresP1P2", []exchange{
+				{getDiscovery(0x01), discovery[:1], 0x6113},
+				{getResponse(0x01, 0x00, 0x00), discovery[1:], pivtest.SWOK},
+				{getDiscovery(0x01), discovery[:1], 0x6113},
+				{getResponse(0x00, 0x01, 0x00), discovery[1:], pivtest.SWOK},
+			}},
+			{"GetResponseAfterOtherCommand", []exchange{
+				{getDiscovery(0x01), discovery[:1], 0x6113},
+				{getVersion(0x00), version, pivtest.SWOK},
+				{getResponse(0x00, 0x00, 0x00), nil, pivtest.SWIncorrectData},
+			}},
+			// SELECT PIV with an FCP request (P2=04), and with invalid P1 and
+			// P2, keeps PIV selected.
+			{"SelectParameters", []exchange{
+				{selectPIV(0x04, 0x04), nil, pivtest.SWInsNotSupported},
+				{selectPIV(0x7f, 0x00), nil, pivtest.SWInsNotSupported},
+				{selectPIV(0x04, 0xff), nil, pivtest.SWInsNotSupported},
+				{getVersion(0x00), version, pivtest.SWOK},
+			}},
+		}
 		for _, tt := range tests {
 			t.Run(fw.String()+"/"+tt.name, func(t *testing.T) {
 				yk := fakeTarget(t, fw, 12345678, fakeyk.PCSCProfileMacOS).connect(t)
@@ -116,7 +133,7 @@ func TestAPDUFraming(t *testing.T) {
 }
 
 // TestAPDUFramingUnmeasured checks that firmware without measured APDU
-// framing fails closed on framing that only 5.7.4 hardware was measured on.
+// framing fails closed on the framing that TestAPDUFraming checks.
 func TestAPDUFramingUnmeasured(t *testing.T) {
 	selectPIV := func(p1, p2 byte) []byte { return shortAPDU(pivtest.InsSelect, p1, p2, pivtest.AIDPIV) }
 	for _, tc := range []struct {
@@ -140,9 +157,11 @@ func TestAPDUFramingUnmeasured(t *testing.T) {
 	}
 }
 
-// TestAppletSelectAndReadConfig checks SELECT parameters, the YubiHSM Auth,
-// OATH, and FIDO applications, and the management application's device
-// information (READ CONFIG) on firmware 5.7.4 and 5.7.4 FIPS.
+// TestAppletSelectAndReadConfig checks the YubiHSM Auth, OATH, and FIDO
+// applications, and the paged management application's device information
+// (READ CONFIG) on firmware 5.7.4 and 5.7.4 FIPS. The single-page READ CONFIG
+// of 5.2.4 and 5.4 is compared with their hardware reports
+// (parityReadConfig).
 func TestAppletSelectAndReadConfig(t *testing.T) {
 	for _, dev := range []deviceInfo574{
 		// A YubiKey 5C: USB-C keychain.
@@ -171,17 +190,6 @@ func testAppletSelectAndReadConfig(t *testing.T, dev deviceInfo574) {
 		t.Helper()
 		return fakeTarget(t, dev.fw, serial, fakeyk.PCSCProfileMacOS).connect(t)
 	}
-
-	t.Run("SelectParameters", func(t *testing.T) {
-		yk := open(t)
-		// FCP template (P2=04), and invalid P1 and P2.
-		for _, p := range [][2]byte{{0x04, 0x04}, {0x7f, 0x00}, {0x04, 0xff}} {
-			cmd := shortAPDU(pivtest.InsSelect, p[0], p[1], pivtest.AIDPIV)
-			if data, sw, err := yk.RawTransmit(cmd); err != nil || sw != pivtest.SWInsNotSupported || len(data) != 0 {
-				t.Errorf("SELECT PIV with P1=%02x P2=%02x = %x, SW %04x, %v, want SW 6D00", p[0], p[1], data, sw, err)
-			}
-		}
-	})
 
 	t.Run("SelectApplications", func(t *testing.T) {
 		yk := open(t)

@@ -17,9 +17,9 @@
 // Any command whose behavior is not modeled returns an error wrapping
 // [ErrNotModeled] instead of guessing.
 //
-// The fake also models a YubiKey 4 firmware bug that crashes the card (see
-// [ErrCrashed]). Use [NewTest] to fail the test automatically if a card
-// crashes.
+// The fake also models a firmware bug of YubiKey 4 and of YubiKey 5 before
+// 5.4.3 that crashes the card (see [ErrCrashed]). Use [NewTest] to fail the
+// test automatically if a card crashes.
 package fakeyk
 
 import (
@@ -49,8 +49,9 @@ func notModeled(format string, args ...any) error {
 // On YubiKey 4 (< 5.0), modifying or deleting a data object crashes the card
 // if another object larger than 2805 bytes was written after it. The target
 // object is deleted (even on an overwrite) while other objects remain intact.
-// YubiKey 5 firmware before 5.4.3 is reported to exhibit the same bug, though
-// fakeyk does not include a profile for it.
+// YubiKey 5 firmware before 5.4.3 has the same bug with the same 2805-byte
+// threshold, which [Firmware524] and [Firmware542FIPS] model from hardware
+// measurements.
 // The fake reproduces this bug with three simplifications:
 //
 //   - The current connection fails permanently, while a new connection can
@@ -84,6 +85,9 @@ type Firmware struct {
 	attestationCA bool
 	// otp reports whether the OTP applet is enabled and selectable.
 	otp bool
+	// otpSelectTail is the OTP status that follows the version in the SELECT
+	// OTP response, or nil for 01 05 00 05 0f 00 00 (measured on 4.3.7).
+	otpSelectTail []byte
 
 	// chunk is the maximum response payload size per APDU before chaining.
 	chunk int
@@ -152,6 +156,13 @@ type Firmware struct {
 	fragileObject int
 	// longPIN requires new PINs and PUKs to be 8 characters.
 	longPIN bool
+	// shortPUK describes accepting 6-character PUKs in CHANGE REFERENCE DATA
+	// on firmware without longPIN; when unmodeled, PUKs shorter than 8
+	// characters fail with ErrNotModeled. With longPIN, 6- and 7-character
+	// PUKs are rejected with SW 6985 before this check. Hardware
+	// (P.credential_rules) was measured with 6- and 8-character PUKs only, so
+	// on firmware without longPIN, 7-character PUKs fail with ErrNotModeled.
+	shortPUK feature
 	// pinComplexity reports whether new PINs and PUKs equal to the default
 	// PIN or PUK or consisting of a single repeated byte are rejected with SW
 	// 6985 (READ CONFIG tag 16).
@@ -177,15 +188,18 @@ type Firmware struct {
 	// setPINRetries describes SET PIN RETRIES (INS FA); unsupported firmware
 	// returns SW 6D00, and denying firmware SW 6985.
 	setPINRetries feature
+	// resetPreconditions describes RESET (INS FB) while the PIN or the PUK is
+	// not blocked; supported firmware refuses it with SW 6985.
+	resetPreconditions feature
 	// oneWayMgmtAuth describes completing one-way management key
 	// authentication: after 7C{81 00} returns a challenge, 7C{82 <challenge
 	// encrypted with the management key>} authenticates with an empty 9000.
 	oneWayMgmtAuth feature
 
-	// hsmauth, oath, and fido describe whether SELECT of the YubiHSM Auth,
-	// OATH, and FIDO applications succeeds; an unsupported application
-	// returns SW 6A82.
-	hsmauth, oath, fido feature
+	// openpgp, hsmauth, oath, and fido describe whether SELECT of the
+	// OpenPGP, YubiHSM Auth, OATH, and FIDO applications succeeds; an
+	// unsupported application returns SW 6A82.
+	openpgp, hsmauth, oath, fido feature
 
 	// attestSubject and attestIssuer are the subject and issuer common names
 	// of the device attestation certificate (5FFF01), defaulting to
@@ -237,16 +251,23 @@ const (
 )
 
 // readConfigProfile is the measured management application device
-// information (READ CONFIG) that does not follow from other Firmware fields,
-// laid out as on a YubiKey 5.7.4: pages 0 and 1 (page 0 ends with tag 10 =
-// 01), with pages 2 and 3 empty. The serial number (tag 02) comes from the
-// Card; the form factor (tag 04, formFactor), version (tag 05), and PIN
-// complexity flag (tag 16, pinComplexity) come from the Firmware.
+// information (READ CONFIG) that does not follow from other Firmware fields.
+// The serial number (tag 02) comes from the Card; the form factor (tag 04,
+// formFactor), version (tag 05), and PIN complexity flag (tag 16,
+// pinComplexity) come from the Firmware.
 type readConfigProfile struct {
+	// paged selects the layout of a YubiKey 5.7.4: pages 0 and 1 (page 0 ends
+	// with tag 10 = 01), with pages 2 and 3 empty. Otherwise, as on a YubiKey
+	// 5.2.4 or 5.4.3, pages 0 to 3 all return the same single page, which
+	// ends with tags 0a and 0f and has none of the page 1 tags (11 to 18).
+	paged bool
+
 	usbSupported uint16 // tag 01
 	usbEnabled   uint16 // tag 03
-	partNumber   string // tag 13
-	fipsCapable  uint16 // tag 14
+	nfcSupported uint16 // tag 0d, single page only; 0 omits tags 0d and 0e
+	nfcEnabled   uint16 // tag 0e, single page only
+	partNumber   string // tag 13, paged only
+	fipsCapable  uint16 // tag 14, paged only
 }
 
 // Supported firmware profiles.
@@ -255,6 +276,7 @@ var (
 	Firmware437 = &Firmware{
 		version:               [3]byte{4, 3, 7},
 		otp:                   true,
+		openpgp:               featureSupported,
 		chunk:                 254,
 		tdesManagementKey:     true,
 		defaultManagementAlg:  alg3DES,
@@ -266,33 +288,12 @@ var (
 		storage:               51193,
 		fragileObject:         2805,
 	}
-	// Firmware543FIPS models a YubiKey 5C Nano FIPS with OTP enabled.
-	Firmware543FIPS = &Firmware{
-		version:              [3]byte{5, 4, 3},
-		fips:                 true,
-		fipsOID:              []byte{0x02, 0x01, 0x07},
-		formFactor:           0x84,
-		attestationCA:        true,
-		otp:                  true,
-		chunk:                256,
-		moreZero:             true,
-		serialInPIV:          true,
-		metadata:             true,
-		aesManagementKey:     true,
-		tdesManagementKey:    true,
-		defaultManagementAlg: alg3DES,
-		pinPolicyNever:       true,
-		logout:               true,
-		wrongPINForgets:      true,
-		commandsAgePIN:       true,
-		maxCommand:           3072,
-		storage:              51193,
-	}
 	// Firmware571 models a YubiKey 5Ci with FIDO and CCID enabled.
 	Firmware571 = &Firmware{
 		version:              [3]byte{5, 7, 1},
 		formFactor:           0x05,
 		attestationCA:        true,
+		openpgp:              featureSupported,
 		chunk:                256,
 		moreZero:             true,
 		serialInPIV:          true,
@@ -307,123 +308,6 @@ var (
 		wrongPINForgets:      true,
 		maxCommand:           3072,
 		storage:              51193,
-	}
-	// Firmware574 models a YubiKey 5C (USB-C keychain) with OTP and OATH
-	// disabled. Its identity, READ CONFIG, attestation certificate, storage,
-	// algorithms, applications, APDU framing, one-way management key
-	// authentication, and the IMPORT KEY, MOVE KEY, DELETE KEY, and SET PIN
-	// RETRIES commands follow hardware measurements. The redacted report
-	// testdata/hardware/5.7.4.json reproduces their status words, response
-	// lengths, and derived facts; values it records only by length or omits
-	// were observed in private unredacted captures: the attestation
-	// certificate's common names and validity dates, and the READ CONFIG part
-	// number (tag 13). The PIN session rules (logout, wrongPINForgets,
-	// selectForgets, and commandsAgePIN) were not measured on this device and
-	// are inherited from [Firmware571].
-	Firmware574 = &Firmware{
-		version:              [3]byte{5, 7, 4},
-		formFactor:           0x03,
-		attestationCA:        true,
-		hsmauth:              featureSupported,
-		oath:                 featureUnsupported,
-		fido:                 featureUnsupported,
-		chunk:                256,
-		moreZero:             true,
-		framing:              featureSupported,
-		serialInPIV:          true,
-		metadata:             true,
-		aesManagementKey:     true,
-		tdesManagementKey:    true,
-		defaultManagementAlg: algAES192,
-		ed25519:              true,
-		x25519:               true,
-		pinPolicyNever:       true,
-		logout:               true,
-		wrongPINForgets:      true,
-		maxCommand:           3072,
-		storage:              51193,
-		rsa1024:              featureSupported,
-		rsa2048:              featureSupported,
-		rsa3072:              featureSupported,
-		rsa4096:              featureSupported,
-		mlkem:                featureUnsupported,
-		ecdh:                 featureSupported,
-		importKey:            featureSupported,
-		moveDelete:           featureSupported,
-		setPINRetries:        featureSupported,
-		oneWayMgmtAuth:       featureSupported,
-		attestSubject:        "YubiKey PIV Attestation",
-		attestIssuer:         "Yubico PIV Attestation B 1",
-		attestNotBefore:      time.Date(2024, 12, 1, 0, 0, 0, 0, time.UTC),
-		attestNotAfter:       time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
-		readConfig: &readConfigProfile{
-			usbSupported: 0x033f,
-			usbEnabled:   0x031e,
-			partNumber:   "78CLUFX5000P",
-		},
-	}
-	// Firmware574FIPS models a YubiKey 5C Nano FIPS with OTP and OATH
-	// disabled. Its identity, READ CONFIG, attestation certificate, storage,
-	// algorithms, applications, APDU framing, one-way management key
-	// authentication, refusal to restore the factory PIN and PUK, the IMPORT
-	// KEY, MOVE KEY, DELETE KEY, and SET PIN RETRIES commands, and the
-	// GENERATE half of fipsApprovedGate follow hardware measurements. The
-	// redacted report testdata/hardware/5.7.4-fips.json reproduces their
-	// status words, response lengths, and derived facts; values it records
-	// only by length or omits were observed in private unredacted captures:
-	// the attestation certificate's common names, validity dates, FIPS
-	// extension value (fipsOID), and RSA signature algorithm parameters
-	// (attestOmitSigAlgNull), and the READ CONFIG part number (tag 13) and
-	// PIN complexity flag (tag 16). The PIN session rules (logout,
-	// wrongPINForgets, selectForgets, and commandsAgePIN) were not measured
-	// on this device and are inherited from [Firmware571]. Neither the GET
-	// DATA half of fipsApprovedGate nor the PIN and PUK length and
-	// repeated-byte rules (longPIN and pinComplexity) were probed.
-	Firmware574FIPS = &Firmware{
-		version:              [3]byte{5, 7, 4},
-		fips:                 true,
-		fipsOID:              []byte{0x02, 0x01, 0x08},
-		formFactor:           0x84,
-		attestationCA:        true,
-		hsmauth:              featureSupported,
-		oath:                 featureUnsupported,
-		fido:                 featureUnsupported,
-		chunk:                256,
-		moreZero:             true,
-		framing:              featureSupported,
-		serialInPIV:          true,
-		metadata:             true,
-		aesManagementKey:     true,
-		defaultManagementAlg: algAES192,
-		ed25519:              true,
-		fipsApprovedGate:     true,
-		logout:               true,
-		wrongPINForgets:      true,
-		maxCommand:           3072,
-		storage:              51193,
-		longPIN:              true,
-		pinComplexity:        true,
-		rsa1024:              featureUnsupported,
-		rsa2048:              featureSupported,
-		rsa3072:              featureSupported,
-		rsa4096:              featureSupported,
-		mlkem:                featureUnsupported,
-		ecdh:                 featureSupported,
-		importKey:            featureSupported,
-		moveDelete:           featureSupported,
-		setPINRetries:        featureDenied,
-		oneWayMgmtAuth:       featureSupported,
-		attestIssuer:         "Yubico PIV Attestation B 1",
-		attestNotBefore:      time.Date(2024, 12, 1, 0, 0, 0, 0, time.UTC),
-		attestNotAfter:       time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
-		attestContainerFull:  true,
-		attestOmitSigAlgNull: true,
-		readConfig: &readConfigProfile{
-			usbSupported: 0x033d,
-			usbEnabled:   0x031c,
-			partNumber:   "78CLUFX5000P",
-			fipsCapable:  0x001f,
-		},
 	}
 )
 
@@ -453,9 +337,15 @@ var Firmware437NotSupported = func() *Firmware {
 	return &fw
 }()
 
-// Firmwares returns all supported firmware profiles.
+// Firmwares returns all supported firmware profiles, in version order.
+//
+// Like [Firmware437NotSupported], [Firmware542FIPS] is exported but omitted:
+// its measured configuration disables OpenPGP, so it answers SELECT OpenPGP
+// with SW 6A82, while the unmodified Apache-2.0 conformance tests
+// (conformance/conformance_test.go) require SELECT OpenPGP to succeed on
+// every profile returned here. Tests cover it explicitly instead.
 func Firmwares() []*Firmware {
-	return []*Firmware{Firmware437, Firmware543FIPS, Firmware571, Firmware574, Firmware574FIPS, Firmware600Beta}
+	return []*Firmware{Firmware437, Firmware524, Firmware543FIPS, Firmware571, Firmware574, Firmware574FIPS, Firmware600Beta}
 }
 
 // FIPS reports whether this is a FIPS firmware profile.

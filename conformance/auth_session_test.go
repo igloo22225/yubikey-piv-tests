@@ -25,11 +25,115 @@ var bothPCSCProfiles = []struct {
 // used to probe management key authentication and per-card storage.
 const probeObject uint32 = 0x5fc102
 
+// allFirmwares returns fakeyk.Firmwares and fakeyk.Firmware542FIPS, which
+// Firmwares omits because TestConformance selects OpenPGP, an application
+// that 5.4.2 FIPS hardware does not support (see TestConformance542FIPS).
+func allFirmwares() []*fakeyk.Firmware {
+	return append(fakeyk.Firmwares(), fakeyk.Firmware542FIPS)
+}
+
+// TestConformance542FIPS runs conformanceTests against fakeyk.Firmware542FIPS
+// on macOS, and its PC/SC-profile-sensitive tests on Linux pcsc-lite like
+// TestConformanceLinuxPCSC. OtherApplication and PINStatus deselect PIV by
+// selecting OpenPGP, which 5.4.2 FIPS hardware answers with SW 6A82, so they
+// run as testManagementOtherApplication and testManagementPINStatus, which
+// select the management application instead.
+func TestConformance542FIPS(t *testing.T) {
+	fw := fakeyk.Firmware542FIPS
+	for _, tt := range conformanceTests {
+		test := tt.test
+		switch tt.name {
+		case "OtherApplication":
+			test = testManagementOtherApplication
+		case "PINStatus":
+			test = testManagementPINStatus
+		case "Shared", "CardReset", "Idle":
+			t.Run("pcsc-lite/"+tt.name, func(t *testing.T) {
+				test(t, fakeTarget(t, fw, 12345678, fakeyk.PCSCProfileLinuxPCSCLite))
+			})
+		}
+		t.Run(tt.name, func(t *testing.T) {
+			test(t, fakeTarget(t, fw, 12345678, fakeyk.PCSCProfileMacOS))
+		})
+	}
+}
+
+// testManagementOtherApplication is testOtherApplication with the management
+// application selected instead of OpenPGP: selecting it from a second
+// connection deselects PIV on the first, which answers GET VERSION with
+// SW 6D00, and a new connection finds the PIN no longer verified.
+func testManagementOtherApplication(t *testing.T, tg target) {
+	yk1, yk2 := tg.sharedPair(t)
+	if _, err := yk2.SelectManagement(); err != nil {
+		t.Fatalf("selecting the management application: %v", err)
+	}
+	if err := yk1.Ping(); !errors.Is(err, pivtest.SWError(pivtest.SWInsNotSupported)) {
+		t.Errorf("with the management application selected, Ping() = %v, want SW 6D00", err)
+	}
+	yk1.Close(smartcard.LeaveCard)
+	yk2.Close(smartcard.LeaveCard)
+	if verified(t, tg.connect(t)) {
+		t.Error("the PIN is verified after the management application was selected")
+	}
+}
+
+// testManagementPINStatus is testPINStatus with the management application
+// selected instead of OpenPGP to deselect PIV from a second connection.
+func testManagementPINStatus(t *testing.T, tg target) {
+	yk := tg.openShared(t)
+	if err := yk.Begin(); err != nil {
+		t.Fatal(err)
+	}
+	if serial, err := yk.Serial(); err != nil || serial != tg.serial {
+		t.Fatalf("Serial() = %d, %v, want %d", serial, err, tg.serial)
+	}
+	setCredentials(t, yk)
+	sign := makeSigner(t, yk, pivtest.SlotAuthentication, pivtest.PINPolicyOnce, pivtest.TouchPolicyNever)
+
+	checkPINStatus(t, yk, "at first", false, 3)
+	if err := sign(); !errors.Is(err, pivtest.SWError(pivtest.SWSecurityStatus)) {
+		t.Errorf("signature without PIN: %v, want SW 6982", err)
+	}
+	if err := yk.VerifyPIN("654321"); err == nil {
+		t.Fatal("VerifyPIN worked with wrong PIN")
+	}
+	checkPINStatus(t, yk, "after wrong PIN", false, 2)
+	if err := yk.VerifyPIN(testPIN); err != nil {
+		t.Fatal(err)
+	}
+	checkPINStatus(t, yk, "after PIN", true, 0)
+	if err := sign(); err != nil {
+		t.Errorf("signature with PIN: %v", err)
+	}
+	if err := yk.End(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Deselect PIV from a second connection.
+	yk2 := tg.openShared(t)
+	if _, err := yk2.SelectManagement(); err != nil {
+		t.Fatalf("selecting the management application: %v", err)
+	}
+	if err := yk.Begin(); err != nil {
+		t.Fatal(err)
+	}
+	if ok, retries, err := yk.PINStatus(); !errors.Is(err, pivtest.ErrNotSelected) {
+		t.Errorf("with the management application selected, PINStatus() = %v, %d, %v, want ErrNotSelected", ok, retries, err)
+	}
+	if err := yk.SelectPIV(); err != nil {
+		t.Fatal(err)
+	}
+	checkPINStatus(t, yk, "after re-selecting PIV", false, 3)
+	if err := yk.End(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestVerifyLogout checks VERIFY with P1=FF, which logs out of the PIN on
 // firmware 5.0+ and is rejected with SW 6A80 by YubiKey 4.
 func TestVerifyLogout(t *testing.T) {
 	logoutAPDU := []byte{0x00, pivtest.InsVerify, 0xff, pivtest.KeyPIN}
-	for _, fw := range fakeyk.Firmwares() {
+	for _, fw := range allFirmwares() {
 		t.Run(fw.String(), func(t *testing.T) {
 			tg := fakeTarget(t, fw, 12345678, fakeyk.PCSCProfileMacOS)
 			supported := tg.atLeast(5, 0)
@@ -97,7 +201,7 @@ func TestCredentialErrorMatrix(t *testing.T) {
 		{"UnblockPIN", testUnblockPINErrors},
 		{"Complexity", testPINComplexity},
 	}
-	for _, fw := range fakeyk.Firmwares() {
+	for _, fw := range allFirmwares() {
 		for _, tt := range tests {
 			t.Run(fw.String()+"/"+tt.name, func(t *testing.T) {
 				tt.test(t, fakeTarget(t, fw, 12345678, fakeyk.PCSCProfileMacOS))
@@ -187,7 +291,9 @@ func testPINComplexity(t *testing.T, tg target) {
 		if err := yk.VerifyPIN(pin); err != nil {
 			t.Errorf("VerifyPIN with changed PIN: %v", err)
 		}
-		// PUKs shorter than 8 characters are not modeled.
+		// 6-character PUKs are modeled only where hardware measured them
+		// (5.2.4, 5.4, and 5.7.4), not on legacy profiles such as 4.3.7 and
+		// 5.7.1, so only 8-character PUKs are set here.
 		puk := pivtest.DefaultPUK
 		for _, newPUK := range weak[1:] {
 			if err := yk.ChangePUK(puk, newPUK); err != nil {
@@ -260,7 +366,7 @@ func TestCloseUnpowerCard(t *testing.T) {
 		{"OtherTransaction", testUnpowerOtherTransaction},
 	}
 	for _, p := range bothPCSCProfiles {
-		for _, fw := range fakeyk.Firmwares() {
+		for _, fw := range allFirmwares() {
 			for _, tt := range tests {
 				t.Run(p.name+"/"+fw.String()+"/"+tt.name, func(t *testing.T) {
 					tt.test(t, fakeTarget(t, fw, 12345678, p.profile))

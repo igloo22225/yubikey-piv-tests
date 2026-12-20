@@ -22,10 +22,16 @@ import (
 	"github.com/igloo22225/yubikey-piv-tests/smartcard"
 )
 
+// testFirmwares returns every firmware profile in Firmwares and
+// Firmware542FIPS, which Firmwares omits (see Firmwares).
+func testFirmwares() []*Firmware {
+	return append(Firmwares(), Firmware542FIPS)
+}
+
 // TestNotModeled verifies that unmodeled commands fail with ErrNotModeled
 // rather than returning a fabricated response.
 func TestNotModeled(t *testing.T) {
-	for _, fw := range Firmwares() {
+	for _, fw := range testFirmwares() {
 		card := New(fw, 1)
 		backend := NewBackend(card)
 		readers, _ := backend.Readers()
@@ -38,7 +44,6 @@ func TestNotModeled(t *testing.T) {
 		}
 		for _, cmd := range [][]byte{
 			{0x00, 0xee, 0x00, 0x00, 0x00},            // unmodeled instruction
-			{0x00, insReset, 0x00, 0x00, 0x00},        // RESET while PIN/PUK not blocked
 			{0x00, insVerify, 0x00, 0x96, 0x02, 3, 0}, // biometric VERIFY
 			{0x80, insGetVersion, 0x00, 0x00, 0x00},   // unsupported CLA
 			{0x00, insSelect, 0x04, 0x00, 0x02, 1, 2}, // unmodeled AID
@@ -50,35 +55,371 @@ func TestNotModeled(t *testing.T) {
 		}
 
 		// Commands answer with their measured status word only on profiles
-		// that declare the capability, and fail closed elsewhere.
+		// that declare the capability (or, for some, its absence), and fail
+		// closed elsewhere.
 		for _, tc := range []struct {
 			name    string
 			cmd     []byte
 			feature feature
-			sw      []byte
+			// sw is the status word where the feature is supported, and
+			// unsupported the one where it is unsupported, if modeled.
+			sw, unsupported []byte
 		}{
-			{"GET RESPONSE with nothing pending", []byte{0x00, insGetResponse, 0x00, 0x00, 0x00}, fw.framing, []byte{0x6a, 0x80}},
-			{"SELECT with P1 00", []byte{0x00, insSelect, 0x00, 0x00, 0x05, 0xa0, 0x00, 0x00, 0x03, 0x08}, fw.framing, []byte{0x6d, 0x00}},
-			{"GET DATA with P1 00", []byte{0x00, insGetData, 0x00, 0x00, 0x03, 0x5c, 0x01, 0x7e}, fw.framing, []byte{0x6a, 0x82}},
-			{"DELETE KEY without the management key", []byte{0x00, insMoveDelete, 0xff, 0x9a, 0x00}, fw.moveDelete, []byte{0x69, 0x82}},
-			{"IMPORT KEY without the management key", []byte{0x00, insImportKey, algECCP256, 0x9a, 0x00}, fw.importKey, []byte{0x69, 0x82}},
+			{"GET RESPONSE with nothing pending", []byte{0x00, insGetResponse, 0x00, 0x00, 0x00}, fw.framing, []byte{0x6a, 0x80}, nil},
+			{"SELECT with P1 00", []byte{0x00, insSelect, 0x00, 0x00, 0x05, 0xa0, 0x00, 0x00, 0x03, 0x08}, fw.framing, []byte{0x6d, 0x00}, nil},
+			{"GET DATA with P1 00", []byte{0x00, insGetData, 0x00, 0x00, 0x03, 0x5c, 0x01, 0x7e}, fw.framing, []byte{0x6a, 0x82}, nil},
+			{"DELETE KEY without the management key", []byte{0x00, insMoveDelete, 0xff, 0x9a, 0x00}, fw.moveDelete, []byte{0x69, 0x82}, []byte{0x6d, 0x00}},
+			{"IMPORT KEY without the management key", []byte{0x00, insImportKey, algECCP256, 0x9a, 0x00}, fw.importKey, []byte{0x69, 0x82}, []byte{0x6d, 0x00}},
+			{"RESET while the PIN and PUK are not blocked", []byte{0x00, insReset, 0x00, 0x00, 0x00}, fw.resetPreconditions, []byte{0x69, 0x85}, nil},
 		} {
+			var want []byte
+			switch tc.feature {
+			case featureSupported:
+				want = tc.sw
+			case featureUnsupported:
+				want = tc.unsupported
+			}
 			resp, err := conn.Transmit(tc.cmd)
-			if tc.feature != featureSupported {
+			if want == nil {
 				if !errors.Is(err, ErrNotModeled) {
 					t.Errorf("firmware %v: %s: got % x, %v, want ErrNotModeled", fw, tc.name, resp, err)
 				}
-			} else if err != nil || !bytes.Equal(resp, tc.sw) {
-				t.Errorf("firmware %v: %s: got % x, %v, want SW % x", fw, tc.name, resp, err, tc.sw)
+			} else if err != nil || !bytes.Equal(resp, want) {
+				t.Errorf("firmware %v: %s: got % x, %v, want SW % x", fw, tc.name, resp, err, want)
 			}
 		}
 	}
 }
 
-// TestCrash verifies the modeled YubiKey 4 crash bug (see ErrCrashed).
-// Hardware tests intentionally avoid triggering this on physical keys.
+// connectCard returns a new card running fw and an exclusive connection to it.
+func connectCard(t *testing.T, fw *Firmware) (*Card, smartcard.Conn) {
+	t.Helper()
+	card := New(fw, 1)
+	backend := NewBackend(card)
+	readers, _ := backend.Readers()
+	conn, err := backend.Connect(readers[0], smartcard.Exclusive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return card, conn
+}
+
+func selectAID(aid []byte) []byte {
+	return append([]byte{0x00, insSelect, 0x04, 0x00, byte(len(aid))}, aid...)
+}
+
+// TestResetPreconditions verifies that RESET while the PIN or the PUK is not
+// blocked returns SW 6985 on profiles that declare resetPreconditions, fails
+// closed elsewhere, and resets once both are blocked. RESET with parameters
+// or data fails closed on every profile, whether or not both are blocked.
+func TestResetPreconditions(t *testing.T) {
+	unmodeled := *Firmware574
+	unmodeled.resetPreconditions = featureUnmodeled
+	reset := []byte{0x00, insReset, 0x00, 0x00}
+	for _, fw := range []*Firmware{Firmware574, &unmodeled} {
+		card, conn := connectCard(t, fw)
+		transmitAll(t, conn, selectAID(aidPIV))
+		withParameters := func(pinTries, pukTries int) {
+			t.Helper()
+			for _, cmd := range [][]byte{
+				{0x00, insReset, 0x01, 0x00},
+				{0x00, insReset, 0x00, 0x01},
+				{0x00, insReset, 0x00, 0x00, 0x01, 0x00},
+			} {
+				card.pinTries, card.pukTries = pinTries, pukTries
+				if resp, err := conn.Transmit(cmd); !errors.Is(err, ErrNotModeled) {
+					t.Errorf("firmware %v: % x with %d PIN and %d PUK tries: got % x, %v, want ErrNotModeled", fw, cmd, pinTries, pukTries, resp, err)
+				}
+				if card.pinTries != pinTries || card.pukTries != pukTries {
+					t.Errorf("firmware %v: % x changed the PIN and PUK tries to %d and %d", fw, cmd, card.pinTries, card.pukTries)
+				}
+			}
+		}
+		withParameters(defaultTries, defaultTries)
+		withParameters(0, 0)
+		for _, blocked := range [][2]bool{{false, false}, {true, false}, {false, true}} {
+			card.pinTries, card.pukTries = defaultTries, defaultTries
+			if blocked[0] {
+				card.pinTries = 0
+			}
+			if blocked[1] {
+				card.pukTries = 0
+			}
+			resp, err := conn.Transmit(reset)
+			if fw.resetPreconditions != featureSupported {
+				if !errors.Is(err, ErrNotModeled) {
+					t.Errorf("firmware %v: RESET with PIN, PUK blocked %v: got % x, %v, want ErrNotModeled", fw, blocked, resp, err)
+				}
+			} else if err != nil || !bytes.Equal(resp, []byte{0x69, 0x85}) {
+				t.Errorf("firmware %v: RESET with PIN, PUK blocked %v: got % x, %v, want SW 69 85", fw, blocked, resp, err)
+			}
+		}
+		card.pinTries, card.pukTries = 0, 0
+		transmitAll(t, conn, reset)
+	}
+}
+
+// TestShortPUK verifies that CHANGE REFERENCE DATA accepts a 6-character PUK
+// on profiles that declare shortPUK and fails closed elsewhere, and that a
+// 7-character PUK, which hardware was not measured with, fails closed on
+// profiles without longPIN. Profiles with longPIN reject both with SW 6985.
+func TestShortPUK(t *testing.T) {
+	unmodeled := *Firmware574
+	unmodeled.shortPUK = featureUnmodeled
+	change := func(puk string) []byte {
+		return slices.Concat([]byte{0x00, insChangeReference, 0x00, keyPUK, 0x10}, defaultPUK[:], []byte(puk))
+	}
+	for _, fw := range []*Firmware{Firmware574, &unmodeled, Firmware574FIPS} {
+		_, conn := connectCard(t, fw)
+		transmitAll(t, conn, selectAID(aidPIV))
+		if fw.longPIN {
+			for _, puk := range []string{"7654321\xff", "876543\xff\xff"} {
+				if resp, err := conn.Transmit(change(puk)); err != nil || !bytes.Equal(resp, []byte{0x69, 0x85}) {
+					t.Errorf("firmware %v: %d-character PUK: got % x, %v, want SW 69 85", fw, strings.IndexByte(puk, 0xff), resp, err)
+				}
+			}
+			continue
+		}
+		if resp, err := conn.Transmit(change("7654321\xff")); !errors.Is(err, ErrNotModeled) {
+			t.Errorf("firmware %v: 7-character PUK: got % x, %v, want ErrNotModeled", fw, resp, err)
+		}
+		resp, err := conn.Transmit(change("876543\xff\xff"))
+		if fw.shortPUK != featureSupported {
+			if !errors.Is(err, ErrNotModeled) {
+				t.Errorf("firmware %v: 6-character PUK: got % x, %v, want ErrNotModeled", fw, resp, err)
+			}
+		} else if err != nil || !bytes.Equal(resp, []byte{0x90, 0x00}) {
+			t.Errorf("firmware %v: 6-character PUK: got % x, %v, want SW 90 00", fw, resp, err)
+		}
+	}
+}
+
+// TestVerifiedPINBlockedFailsClosed verifies that on firmware where a wrong
+// PIN keeps a previous verification (no wrongPINForgets), PIN-dependent
+// operations still work while the PIN has retries left, fail closed once
+// wrong PINs block it, and need VERIFY of the replacement PIN after RESET
+// RETRY COUNTER unblocks it.
+func TestVerifiedPINBlockedFailsClosed(t *testing.T) {
+	verifyPIN := slices.Concat([]byte{0x00, insVerify, 0x00, keyPIN, 0x08}, defaultPIN[:])
+	wrongPIN := []byte{0x00, insVerify, 0x00, keyPIN, 0x08, '6', '5', '4', '3', '2', '1', 0xff, 0xff}
+	generate := []byte{0x00, insGenerate, 0x00, 0x9a, 0x0b, 0xac, 0x09,
+		0x80, 0x01, algECCP256, 0xaa, 0x01, pinPolicyOnce, 0xab, 0x01, touchPolicyNever}
+	printedInfo := []byte{0x5c, 0x03, 0x5f, 0xc1, 0x09}
+	putData := slices.Concat([]byte{0x00, insPutData, 0x3f, 0xff, 0x09}, printedInfo, []byte{0x53, 0x02, 0x01, 0x02})
+	getData := slices.Concat([]byte{0x00, insGetData, 0x3f, 0xff, 0x05}, printedInfo)
+	sign := slices.Concat([]byte{0x00, insAuthenticate, algECCP256, 0x9a, 0x26, 0x7c, 0x24, 0x82, 0x00, 0x81, 0x20}, make([]byte, 32))
+	setPINRetries := []byte{0x00, insSetPINRetries, 0x04, 0x05}
+
+	// open returns a connection to a new card with the PIN verified, the
+	// management key authenticated, a PINPolicyOnce key in slot 9a, and
+	// Printed Information (5FC109) stored.
+	open := func() smartcard.Conn {
+		t.Helper()
+		card, conn := connectCard(t, Firmware524)
+		transmitAll(t, conn, selectAID(aidPIV))
+		transmitAll(t, conn, verifyPIN)
+		card.managementAuth = true
+		transmitAll(t, conn, generate)
+		transmitAll(t, conn, putData)
+		return conn
+	}
+	verifyWrongPIN := func(conn smartcard.Conn, want []byte) {
+		t.Helper()
+		if resp, err := conn.Transmit(wrongPIN); err != nil || !bytes.Equal(resp, want) {
+			t.Fatalf("VERIFY with a wrong PIN: got % x, %v, want SW % x", resp, err, want)
+		}
+	}
+	// checkVerified checks that PIN-dependent operations succeed, ending with
+	// SET PIN RETRIES, which restores the factory PIN.
+	checkVerified := func(conn smartcard.Conn, when string) {
+		t.Helper()
+		if resp := transmitAll(t, conn, sign); len(resp) == 0 || resp[0] != 0x7c {
+			t.Errorf("signature %s: got % x, want 7C", when, resp)
+		}
+		if resp := transmitAll(t, conn, getData); !bytes.Equal(resp, []byte{0x53, 0x02, 0x01, 0x02}) {
+			t.Errorf("GET DATA 5FC109 %s: got % x, want 53 02 01 02", when, resp)
+		}
+		transmitAll(t, conn, setPINRetries)
+	}
+
+	conn := open()
+	verifyWrongPIN(conn, []byte{0x63, 0xc2})
+	checkVerified(conn, "with 2 PIN tries left")
+
+	conn = open()
+	for _, want := range [][]byte{{0x63, 0xc2}, {0x63, 0xc1}, {0x69, 0x83}} {
+		verifyWrongPIN(conn, want)
+	}
+	for _, tc := range []struct {
+		name string
+		cmd  []byte
+	}{
+		{"SET PIN RETRIES", setPINRetries},
+		{"signature with a PINPolicyOnce key", sign},
+		{"GET DATA 5FC109", getData},
+	} {
+		if resp, err := conn.Transmit(tc.cmd); !errors.Is(err, ErrNotModeled) {
+			t.Errorf("%s after the verified PIN became blocked: got % x, %v, want ErrNotModeled", tc.name, resp, err)
+		}
+	}
+
+	// Unblocking replaces the PIN, so the verification the blocked PIN kept
+	// must not carry over to the replacement.
+	newPIN := []byte{'2', '4', '6', '8', '1', '3', 0xff, 0xff}
+	transmitAll(t, conn, slices.Concat([]byte{0x00, insResetRetry, 0x00, keyPIN, 0x10}, defaultPUK[:], newPIN))
+	for _, tc := range []struct {
+		name string
+		cmd  []byte
+		// sw is the expected status word, or nil for ErrNotModeled.
+		sw []byte
+	}{
+		{"empty VERIFY", []byte{0x00, insVerify, 0x00, keyPIN, 0x00}, []byte{0x63, 0xc3}},
+		{"SET PIN RETRIES", setPINRetries, nil},
+		{"GET DATA 5FC109", getData, []byte{0x69, 0x82}},
+		{"signature with a PINPolicyOnce key", sign, []byte{0x69, 0x82}},
+	} {
+		resp, err := conn.Transmit(tc.cmd)
+		switch {
+		case tc.sw == nil && !errors.Is(err, ErrNotModeled):
+			t.Errorf("%s after unblocking the PIN: got % x, %v, want ErrNotModeled", tc.name, resp, err)
+		case tc.sw != nil && (err != nil || !bytes.Equal(resp, tc.sw)):
+			t.Errorf("%s after unblocking the PIN: got % x, %v, want SW % x", tc.name, resp, err, tc.sw)
+		}
+	}
+	transmitAll(t, conn, slices.Concat([]byte{0x00, insVerify, 0x00, keyPIN, 0x08}, newPIN))
+	checkVerified(conn, "after verifying the replacement PIN")
+}
+
+// TestReselectFreshPINFailsClosed verifies that on firmware that keeps PIN
+// verification across a re-SELECT of PIV (no selectForgets) but requires
+// VERIFY immediately before a PINPolicyAlways key (commandsAgePIN), VERIFY
+// then SELECT PIV keeps a PINPolicyOnce key usable, while a PINPolicyAlways
+// key, which hardware was not measured with after that sequence, fails
+// closed.
+func TestReselectFreshPINFailsClosed(t *testing.T) {
+	card, conn := connectCard(t, Firmware524)
+	transmitAll(t, conn, selectAID(aidPIV))
+	card.managementAuth = true
+	for _, k := range []struct{ slot, pinPolicy byte }{{0x9a, pinPolicyOnce}, {0x9c, pinPolicyAlways}} {
+		transmitAll(t, conn, []byte{0x00, insGenerate, 0x00, k.slot, 0x0b, 0xac, 0x09,
+			0x80, 0x01, algECCP256, 0xaa, 0x01, k.pinPolicy, 0xab, 0x01, touchPolicyNever})
+	}
+	verifyPIN := slices.Concat([]byte{0x00, insVerify, 0x00, keyPIN, 0x08}, defaultPIN[:])
+	sign := func(slot byte) []byte {
+		return slices.Concat([]byte{0x00, insAuthenticate, algECCP256, slot, 0x26, 0x7c, 0x24, 0x82, 0x00, 0x81, 0x20}, make([]byte, 32))
+	}
+
+	transmitAll(t, conn, verifyPIN)
+	if resp := transmitAll(t, conn, sign(0x9c)); len(resp) == 0 || resp[0] != 0x7c {
+		t.Errorf("PINPolicyAlways signature right after VERIFY: got % x, want 7C", resp)
+	}
+	transmitAll(t, conn, verifyPIN)
+	transmitAll(t, conn, selectAID(aidPIV))
+	if resp, err := conn.Transmit(sign(0x9c)); !errors.Is(err, ErrNotModeled) {
+		t.Errorf("PINPolicyAlways signature after VERIFY and SELECT PIV: got % x, %v, want ErrNotModeled", resp, err)
+	}
+	transmitAll(t, conn, verifyPIN)
+	transmitAll(t, conn, selectAID(aidPIV))
+	if resp := transmitAll(t, conn, sign(0x9a)); len(resp) == 0 || resp[0] != 0x7c {
+		t.Errorf("PINPolicyOnce signature after VERIFY and SELECT PIV: got % x, want 7C", resp)
+	}
+}
+
+// TestSelectApplicationFeatures verifies SELECT of the OpenPGP, OATH, and OTP
+// applications as declared by the firmware profile.
+func TestSelectApplicationFeatures(t *testing.T) {
+	noOpenPGP := *Firmware574
+	noOpenPGP.openpgp = featureUnsupported
+	_, conn := connectCard(t, &noOpenPGP)
+	if resp, err := conn.Transmit(selectAID(aidOpenPGP)); err != nil || !bytes.Equal(resp, []byte{0x6a, 0x82}) {
+		t.Errorf("unsupported OpenPGP: got % x, %v, want SW 6A 82", resp, err)
+	}
+	unmodeledOpenPGP := *Firmware574
+	unmodeledOpenPGP.openpgp = featureUnmodeled
+	_, conn = connectCard(t, &unmodeledOpenPGP)
+	if resp, err := conn.Transmit(selectAID(aidOpenPGP)); !errors.Is(err, ErrNotModeled) {
+		t.Errorf("unmodeled OpenPGP: got % x, %v, want ErrNotModeled", resp, err)
+	}
+
+	oath := *Firmware574
+	oath.oath = featureSupported
+	_, conn = connectCard(t, &oath)
+	// Version (79 03 05 07 04) and an 8-byte device identifier (71 08).
+	if resp := transmitAll(t, conn, selectAID(aidOATH)); len(resp) != 15 ||
+		!bytes.HasPrefix(resp, []byte{0x79, 0x03, 0x05, 0x07, 0x04, 0x71, 0x08}) {
+		t.Errorf("SELECT OATH: got % x, want 79 03 05 07 04 71 08 and 8 bytes", resp)
+	}
+	if resp, err := conn.Transmit([]byte{0x00, 0xa1, 0x00, 0x00, 0x00}); !errors.Is(err, ErrNotModeled) {
+		t.Errorf("OATH LIST: got % x, %v, want ErrNotModeled", resp, err)
+	}
+
+	otpTail := *Firmware543FIPS
+	otpTail.otpSelectTail = []byte{0x01, 0x01, 0x00}
+	for _, tc := range []struct {
+		fw   *Firmware
+		want []byte
+	}{
+		{Firmware437, []byte{0x04, 0x03, 0x07, 0x01, 0x05, 0x00, 0x05, 0x0f, 0x00, 0x00}},
+		{&otpTail, []byte{0x05, 0x04, 0x03, 0x01, 0x01, 0x00}},
+	} {
+		_, conn := connectCard(t, tc.fw)
+		if resp := transmitAll(t, conn, selectAID(aidOTP)); !bytes.Equal(resp, tc.want) {
+			t.Errorf("firmware %v: SELECT OTP: got % x, want % x", tc.fw, resp, tc.want)
+		}
+	}
+}
+
+// TestReadConfigSinglePage verifies the single-page READ CONFIG layout: pages
+// 0 to 3 return the same 39-byte page (47 bytes with the NFC tags), and later
+// pages fail closed.
+func TestReadConfigSinglePage(t *testing.T) {
+	head := []byte{
+		0x01, 0x02, 0x03, 0x3f, // USB applications supported
+		0x03, 0x02, 0x03, 0x3b, // USB applications enabled
+		0x02, 0x04, 0x00, 0x00, 0x00, 0x01, // serial number
+		0x04, 0x01, 0x84, // form factor
+		0x05, 0x03, 0x05, 0x04, 0x03, // firmware version
+		0x06, 0x02, 0x00, 0x00, // auto-eject timeout
+		0x07, 0x01, 0x0f, // challenge-response timeout
+		0x08, 0x01, 0x00, // device flags
+	}
+	nfc := []byte{
+		0x0d, 0x02, 0x02, 0x3f, // NFC applications supported
+		0x0e, 0x02, 0x02, 0x02, // NFC applications enabled
+	}
+	tail := []byte{
+		0x0a, 0x01, 0x00, // configuration lock
+		0x0f, 0x01, 0x00, // IAP detection
+	}
+	for _, tc := range []struct {
+		rc   readConfigProfile
+		size int
+		want []byte
+	}{
+		{readConfigProfile{usbSupported: 0x033f, usbEnabled: 0x033b}, 39, slices.Concat([]byte{38}, head, tail)},
+		{readConfigProfile{usbSupported: 0x033f, usbEnabled: 0x033b, nfcSupported: 0x023f, nfcEnabled: 0x0202}, 47, slices.Concat([]byte{46}, head, nfc, tail)},
+	} {
+		fw := *Firmware543FIPS
+		fw.readConfig = &tc.rc
+		_, conn := connectCard(t, &fw)
+		transmitAll(t, conn, selectAID(aidManagement))
+		for page := range byte(4) {
+			resp := transmitAll(t, conn, []byte{0x00, insReadConfig, page, 0x00, 0x00})
+			if len(resp) != tc.size || !bytes.Equal(resp, tc.want) {
+				t.Errorf("NFC %#04x: page %d: got % x (%d bytes), want % x (%d bytes)", tc.rc.nfcSupported, page, resp, len(resp), tc.want, tc.size)
+			}
+		}
+		if resp, err := conn.Transmit([]byte{0x00, insReadConfig, 0x04, 0x00, 0x00}); !errors.Is(err, ErrNotModeled) {
+			t.Errorf("NFC %#04x: page 4: got % x, %v, want ErrNotModeled", tc.rc.nfcSupported, resp, err)
+		}
+	}
+}
+
+// TestCrash verifies the modeled crash bug of YubiKey 4 and of YubiKey 5
+// before 5.4.3 (see ErrCrashed). Hardware tests intentionally avoid
+// triggering this on physical keys.
 func TestCrash(t *testing.T) {
-	for _, fw := range Firmwares() {
+	for _, fw := range testFirmwares() {
 		card := New(fw, 1)
 		backend := NewBackend(card)
 		readers, _ := backend.Readers()
@@ -307,7 +648,7 @@ func TestUnplug(t *testing.T) {
 	checkPIN := []byte{0x00, insVerify, 0x00, 0x80, 0x00}
 	getVersion := []byte{0x00, insGetVersion, 0x00, 0x00, 0x00}
 
-	for _, fw := range Firmwares() {
+	for _, fw := range testFirmwares() {
 		card := New(fw, 1)
 		backend := NewBackend(card)
 		open := func() smartcard.Conn {

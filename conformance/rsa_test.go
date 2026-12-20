@@ -15,20 +15,25 @@ import (
 )
 
 // rsaSizes are the PIV RSA key algorithms, all of which 5.7.4 hardware
-// generates and signs with, and all but RSA-1024 on 5.7.4 FIPS.
+// generates and signs with, all but RSA-1024 on 5.7.4 FIPS, and only RSA-1024
+// and RSA-2048 on 5.2.4 and 5.4.
 var rsaSizes = []struct {
 	name string
 	alg  byte
 	bits int
 	// refusedBy is the firmware whose GENERATE refuses the size with SW 6A80
-	// (E.sign_rsa1024), or nil.
-	refusedBy *fakeyk.Firmware
+	// (E.sign_rsa*).
+	refusedBy []*fakeyk.Firmware
 }{
-	{"RSA1024", pivtest.AlgRSA1024, 1024, fakeyk.Firmware574FIPS},
+	{"RSA1024", pivtest.AlgRSA1024, 1024, []*fakeyk.Firmware{fakeyk.Firmware574FIPS}},
 	{"RSA2048", pivtest.AlgRSA2048, 2048, nil},
-	{"RSA3072", pivtest.AlgRSA3072, 3072, nil},
-	{"RSA4096", pivtest.AlgRSA4096, 4096, nil},
+	{"RSA3072", pivtest.AlgRSA3072, 3072, rsaRefusedAbove2048},
+	{"RSA4096", pivtest.AlgRSA4096, 4096, rsaRefusedAbove2048},
 }
+
+// rsaRefusedAbove2048 is the firmware that refuses RSA keys larger than 2048
+// bits.
+var rsaRefusedAbove2048 = []*fakeyk.Firmware{fakeyk.Firmware524, fakeyk.Firmware542FIPS, fakeyk.Firmware543FIPS}
 
 // rsaSHA256DigestInfo is the DER DigestInfo prefix of a SHA-256 digest
 // (RFC 8017, Section 9.2, Note 1).
@@ -103,18 +108,18 @@ func rsaSignAndVerify(t *testing.T, yk *pivtest.Conn, slot, alg byte, pub *rsa.P
 	}
 }
 
-// TestRSAGenerateAndSign generates every RSA key size on 5.7.4 and 5.7.4 FIPS
-// and verifies PKCS #1 v1.5 signatures made with the raw RSA private key
-// operation, or checks that the firmware refuses the size with SW 6A80. From
-// RSA-2048 up, the GENERAL AUTHENTICATE data (266, 394, and 522 bytes) needs
-// command chaining, and the response needs GET RESPONSE.
+// TestRSAGenerateAndSign generates every RSA key size on every measured
+// firmware and verifies PKCS #1 v1.5 signatures made with the raw RSA private
+// key operation, or checks that the firmware refuses the size with SW 6A80.
+// From RSA-2048 up, the GENERAL AUTHENTICATE data (266, 394, and 522 bytes)
+// needs command chaining, and the response needs GET RESPONSE.
 func TestRSAGenerateAndSign(t *testing.T) {
-	for _, fw := range measured574 {
+	for _, fw := range measuredFirmwares {
 		for _, tt := range rsaSizes {
 			t.Run(fw.String()+"/"+tt.name, func(t *testing.T) {
 				yk := rsaTarget(t, fw)
 				slot := pivtest.SlotAuthentication
-				if fw == tt.refusedBy {
+				if slices.Contains(tt.refusedBy, fw) {
 					_, err := yk.GenerateKey(testKey, slot, tt.alg, pivtest.PINPolicyOnce, pivtest.TouchPolicyNever)
 					if !errors.Is(err, pivtest.SWError(pivtest.SWIncorrectData)) {
 						t.Errorf("GenerateKey(%02x, RSA-%d) = %v, want SW 6A80", slot, tt.bits, err)
@@ -163,18 +168,17 @@ func TestRSAUnmodeled(t *testing.T) {
 	})
 
 	// The smallest RSA key each measured firmware generates.
-	for _, tc := range []struct {
-		fw   *fakeyk.Firmware
-		alg  byte
-		bits int
-	}{
-		{fakeyk.Firmware574, pivtest.AlgRSA1024, 1024},
-		{fakeyk.Firmware574FIPS, pivtest.AlgRSA2048, 2048},
-	} {
-		t.Run(tc.fw.String(), func(t *testing.T) {
-			yk := rsaTarget(t, tc.fw)
-			slot, alg := pivtest.SlotAuthentication, tc.alg
-			pub := rsaGenerate(t, yk, slot, alg, tc.bits, pivtest.PINPolicyOnce, pivtest.TouchPolicyNever)
+	for _, fw := range measuredFirmwares {
+		alg, bits := pivtest.AlgRSA1024, 1024
+		if fw == fakeyk.Firmware574FIPS {
+			alg, bits = pivtest.AlgRSA2048, 2048
+		}
+		t.Run(fw.String(), func(t *testing.T) {
+			tg := fakeTarget(t, fw, 12345678, fakeyk.PCSCProfileMacOS)
+			yk := tg.open(t)
+			setCredentials(t, yk)
+			slot := pivtest.SlotAuthentication
+			pub := rsaGenerate(t, yk, slot, alg, bits, pivtest.PINPolicyOnce, pivtest.TouchPolicyNever)
 			if err := yk.VerifyPIN(testPIN); err != nil {
 				t.Fatal(err)
 			}
@@ -182,7 +186,8 @@ func TestRSAUnmodeled(t *testing.T) {
 			if _, err := yk.Attest(slot); !errors.Is(err, fakeyk.ErrNotModeled) {
 				t.Errorf("Attest(%02x) of an RSA key = %v, want ErrNotModeled", slot, err)
 			}
-			if _, err := yk.KeyMetadata(slot); !errors.Is(err, fakeyk.ErrNotModeled) {
+			// Firmware before 5.3 has no GET METADATA.
+			if _, err := yk.KeyMetadata(slot); tg.atLeast(5, 3) && !errors.Is(err, fakeyk.ErrNotModeled) {
 				t.Errorf("KeyMetadata(%02x) of an RSA key = %v, want ErrNotModeled", slot, err)
 			}
 

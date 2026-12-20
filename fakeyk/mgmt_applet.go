@@ -2,6 +2,7 @@ package fakeyk
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
 	"slices"
@@ -16,6 +17,7 @@ const (
 	appletManagement
 	appletOpenPGP
 	appletHSMAUTH
+	appletOATH
 )
 
 var (
@@ -29,6 +31,10 @@ var (
 	// aidNone is an unknown AID that returns SW 6A82 on real hardware,
 	// exercising failedSelectDeselects.
 	aidNone = []byte{0xa0, 0x00, 0x00, 0x03, 0x09}
+
+	// defaultOTPSelectTail is the OTP status that follows the version in the
+	// SELECT OTP response unless Firmware.otpSelectTail overrides it.
+	defaultOTPSelectTail = []byte{0x01, 0x05, 0x00, 0x05, 0x0f, 0x00, 0x00}
 )
 
 func (c *Card) dispatch(ins, p1, p2 byte, data []byte) ([]byte, uint16, error) {
@@ -66,6 +72,8 @@ func (c *Card) dispatch(ins, p1, p2 byte, data []byte) ([]byte, uint16, error) {
 		return nil, 0, notModeled("OpenPGP application instruction %#02x", ins)
 	case appletHSMAUTH:
 		return nil, 0, notModeled("YubiHSM Auth application instruction %#02x", ins)
+	case appletOATH:
+		return nil, 0, notModeled("OATH application instruction %#02x", ins)
 	default:
 		if ins == insVerify || ins == insGenerate || ins == insGetVersion {
 			return nil, swInsNotSupported, nil
@@ -86,8 +94,16 @@ func (c *Card) selectApplet(p1, p2 byte, aid []byte) ([]byte, uint16, error) {
 	}
 	switch {
 	case bytes.HasPrefix(aid, aidPIV):
-		if c.applet != appletPIV || c.fw.selectForgets {
+		switch {
+		case c.applet != appletPIV || c.fw.selectForgets:
 			c.pivSession = pivSession{}
+		case c.fw.commandsAgePIN && c.pinAge == pinFresh:
+			// Re-selecting PIV keeps PIN and management key authentication
+			// (P.reselect), and PINPolicyAlways needs VERIFY immediately before
+			// the key (P.pin_always_intervening), but hardware measured the two
+			// separately, never VERIFY, SELECT PIV, and a PINPolicyAlways key,
+			// so that sequence fails closed.
+			c.pinAge = pinUnknown
 		}
 		c.applet = appletPIV
 		return []byte{
@@ -97,14 +113,18 @@ func (c *Card) selectApplet(p1, p2 byte, aid []byte) ([]byte, uint16, error) {
 	case bytes.HasPrefix(aid, aidOTP) && c.fw.otp:
 		c.applet = appletOTP
 		c.pivSession = pivSession{}
-		// Trailing bytes are the OTP slot status from the reference YubiKey.
-		return append(c.fw.reported(), 0x01, 0x05, 0x00, 0x05, 0x0f, 0x00, 0x00), swOK, nil
+		// Trailing bytes are the OTP slot status (see Firmware.otpSelectTail).
+		tail := c.fw.otpSelectTail
+		if len(tail) == 0 {
+			tail = defaultOTPSelectTail
+		}
+		return slices.Concat(c.fw.reported(), tail), swOK, nil
 	case bytes.HasPrefix(aid, aidManagement):
 		c.applet = appletManagement
 		c.pivSession = pivSession{}
 		v := c.fw.reported()
 		return fmt.Appendf(nil, "Virtual mgr - FW version %d.%d.%d", v[0], v[1], v[2]), swOK, nil
-	case bytes.HasPrefix(aid, aidOpenPGP):
+	case bytes.HasPrefix(aid, aidOpenPGP) && c.fw.openpgp == featureSupported:
 		c.applet = appletOpenPGP
 		c.pivSession = pivSession{}
 		return nil, swOK, nil
@@ -113,7 +133,16 @@ func (c *Card) selectApplet(p1, p2 byte, aid []byte) ([]byte, uint16, error) {
 		c.pivSession = pivSession{}
 		// The YubiHSM Auth application answers with its version (tag 79).
 		return encodeTLV(0x79, c.fw.reported()), swOK, nil
+	case bytes.HasPrefix(aid, aidOATH) && c.fw.oath == featureSupported:
+		c.applet = appletOATH
+		c.pivSession = pivSession{}
+		// The OATH application answers with its version (tag 79) and an
+		// 8-byte device identifier (tag 71), which the fake derives from the
+		// serial number.
+		id := sha256.Sum256(be32(c.serial))
+		return slices.Concat(encodeTLV(0x79, c.fw.reported()), encodeTLV(0x71, id[:8])), swOK, nil
 	case bytes.HasPrefix(aid, aidOTP), bytes.HasPrefix(aid, aidNone),
+		bytes.HasPrefix(aid, aidOpenPGP) && c.fw.openpgp == featureUnsupported,
 		bytes.HasPrefix(aid, aidHSMAUTH) && c.fw.hsmauth == featureUnsupported,
 		bytes.HasPrefix(aid, aidOATH) && c.fw.oath == featureUnsupported,
 		bytes.HasPrefix(aid, aidFIDO) && c.fw.fido == featureUnsupported:
@@ -123,8 +152,8 @@ func (c *Card) selectApplet(p1, p2 byte, aid []byte) ([]byte, uint16, error) {
 		}
 		return nil, swFileNotFound, nil
 	default:
-		// Applications the firmware profile leaves unmodeled, and the OATH and
-		// FIDO applications even where they are available.
+		// Applications the firmware profile leaves unmodeled, and the FIDO
+		// application even where it is available.
 		return nil, 0, notModeled("SELECT of application %x", aid)
 	}
 }
@@ -140,6 +169,14 @@ func (c *Card) deviceInfo(page byte) ([]byte, uint16, error) {
 		return c.prereleaseDeviceInfo(page)
 	}
 	rc := c.fw.readConfig
+	if !rc.paged {
+		// Single-page firmware answers pages 0 to 3 with the same device
+		// information; later pages were not measured.
+		if page > 3 {
+			return nil, 0, notModeled("page %d of the device information", page)
+		}
+		return c.readConfigSinglePage(rc), swOK, nil
+	}
 	switch page {
 	case 0:
 		return c.readConfigPage0(rc), swOK, nil
@@ -159,10 +196,10 @@ func (c *Card) deviceInfo(page byte) ([]byte, uint16, error) {
 	}
 }
 
-// readConfigPage0 returns page 0 of the device information, with the tags in
-// the order a YubiKey 5.7.4 sends them.
-func (c *Card) readConfigPage0(rc *readConfigProfile) []byte {
-	return deviceInfoPage(
+// readConfigHead returns tags 01 to 08, which start the device information
+// in both layouts.
+func (c *Card) readConfigHead(rc *readConfigProfile) [][]byte {
+	return [][]byte{
 		encodeTLV(0x01, binary.BigEndian.AppendUint16(nil, rc.usbSupported)), // USB applications supported
 		encodeTLV(0x03, binary.BigEndian.AppendUint16(nil, rc.usbEnabled)),   // USB applications enabled
 		encodeTLV(0x02, be32(c.serial)),                                      // serial number
@@ -171,12 +208,36 @@ func (c *Card) readConfigPage0(rc *readConfigProfile) []byte {
 		encodeTLV(0x06, []byte{0x00, 0x00}),                                  // auto-eject timeout
 		encodeTLV(0x07, []byte{0x0f}),                                        // challenge-response timeout
 		encodeTLV(0x08, []byte{0x00}),                                        // device flags
-		encodeTLV(0x0a, []byte{0x00}),                                        // configuration lock
-		encodeTLV(0x0f, []byte{0x00}),                                        // IAP detection
-		encodeTLV(0x20, []byte{0x00, 0x00, 0x00}),                            // fingerprint sensor version
-		encodeTLV(0x21, []byte{0x00, 0x00, 0x00}),                            // STM version
-		encodeTLV(0x10, []byte{0x01}),                                        // more data: page 1
-	)
+	}
+}
+
+// readConfigSinglePage returns the only page of the device information, with
+// the tags in the order a YubiKey 5.2.4 or 5.4.3 sends them: 38 bytes of
+// TLVs, or 46 with the NFC tags.
+func (c *Card) readConfigSinglePage(rc *readConfigProfile) []byte {
+	tlvs := c.readConfigHead(rc)
+	if rc.nfcSupported != 0 {
+		tlvs = append(tlvs,
+			encodeTLV(0x0d, binary.BigEndian.AppendUint16(nil, rc.nfcSupported)), // NFC applications supported
+			encodeTLV(0x0e, binary.BigEndian.AppendUint16(nil, rc.nfcEnabled)),   // NFC applications enabled
+		)
+	}
+	return deviceInfoPage(append(tlvs,
+		encodeTLV(0x0a, []byte{0x00}), // configuration lock
+		encodeTLV(0x0f, []byte{0x00}), // IAP detection
+	)...)
+}
+
+// readConfigPage0 returns page 0 of the device information, with the tags in
+// the order a YubiKey 5.7.4 sends them.
+func (c *Card) readConfigPage0(rc *readConfigProfile) []byte {
+	return deviceInfoPage(append(c.readConfigHead(rc),
+		encodeTLV(0x0a, []byte{0x00}),             // configuration lock
+		encodeTLV(0x0f, []byte{0x00}),             // IAP detection
+		encodeTLV(0x20, []byte{0x00, 0x00, 0x00}), // fingerprint sensor version
+		encodeTLV(0x21, []byte{0x00, 0x00, 0x00}), // STM version
+		encodeTLV(0x10, []byte{0x01}),             // more data: page 1
+	)...)
 }
 
 // readConfigPage1 returns page 1 of the device information.

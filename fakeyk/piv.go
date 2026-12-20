@@ -137,7 +137,7 @@ type pivState struct {
 	slots   map[byte]*slot
 	objects map[uint32][]byte
 	// objectOrder tracks stored object IDs in write order (oldest first) to
-	// model the YubiKey 4 fragileObject crash bug.
+	// model the fragileObject crash bug (see ErrCrashed).
 	objectOrder []uint32
 	// crashedObjects records whether a previous PUT DATA crash left the
 	// on-card object order indeterminate until PIV is reset.
@@ -240,6 +240,15 @@ func (c *Card) factoryCredentials() bool {
 	return c.pin == defaultPIN && c.puk == defaultPUK && c.managementKeyIsDefault()
 }
 
+// verifiedPINBlocked reports whether a verified PIN became blocked, either by
+// wrong VERIFY attempts on firmware without wrongPINForgets or by wrong
+// CHANGE REFERENCE DATA attempts, which keep verification on every firmware.
+// Hardware was not measured relying on such a verification, so PIN-dependent
+// operations fail with ErrNotModeled.
+func (c *Card) verifiedPINBlocked() bool {
+	return c.pinVerified && c.pinTries == 0
+}
+
 func validSlot(key byte) bool {
 	switch {
 	case key == 0x9a, key == 0x9c, key == 0x9d, key == 0x9e:
@@ -340,8 +349,14 @@ func (c *Card) pivCommand(ins, p1, p2 byte, data []byte) ([]byte, uint16, error)
 		return c.moveDeleteKey(p1, p2, data)
 
 	case insReset:
+		if p1 != 0x00 || p2 != 0x00 || len(data) != 0 {
+			return nil, 0, notModeled("RESET with parameters %#02x %#02x and %d bytes", p1, p2, len(data))
+		}
 		if c.pinTries != 0 || c.pukTries != 0 {
-			return nil, 0, notModeled("RESET with a PIN or a PUK that is not blocked")
+			if c.fw.resetPreconditions != featureSupported {
+				return nil, 0, notModeled("RESET with a PIN or a PUK that is not blocked")
+			}
+			return nil, swConditionsNotMet, nil
 		}
 		c.resetPIV()
 		return nil, swOK, nil
@@ -446,8 +461,15 @@ func (c *Card) changeReference(p1, p2 byte, data []byte) ([]byte, uint16, error)
 	if c.pinRejected(new) {
 		return nil, swConditionsNotMet, nil
 	}
-	if p2 == keyPUK && bytes.IndexByte(new[:], 0xff) != -1 {
-		return nil, 0, notModeled("CHANGE REFERENCE DATA with a PUK of less than eight characters")
+	// Hardware (P.credential_rules) was measured with 6- and 8-character PUKs
+	// only, and validPIN leaves 6 or 7 characters before any padding.
+	if pad := bytes.IndexByte(new[:], 0xff); p2 == keyPUK && pad != -1 {
+		switch {
+		case pad == 7:
+			return nil, 0, notModeled("CHANGE REFERENCE DATA with a 7-character PUK")
+		case c.fw.shortPUK != featureSupported:
+			return nil, 0, notModeled("CHANGE REFERENCE DATA with a PUK of less than eight characters")
+		}
 	}
 	*ref = new
 	*tries = maxTries
@@ -478,6 +500,12 @@ func (c *Card) resetRetry(p1, p2 byte, data []byte) ([]byte, uint16, error) {
 	c.pin = pin
 	c.pinTries = c.pinMaxTries
 	c.pukTries = c.pukMaxTries
+	// Verification of the replaced PIN does not carry over to the new one.
+	// Hardware reported the PIN unverified after an unblock
+	// (C.pin_puk_recovery), though not after one that followed a successful
+	// VERIFY; clearing verification fails closed.
+	c.pinVerified = false
+	c.pinAge = pinStale
 	return nil, swOK, nil
 }
 
@@ -640,6 +668,9 @@ func (c *Card) authenticate(alg, key byte, data []byte) ([]byte, uint16, error) 
 // proceed. Real hardware requires touch before checking PIN verification, so
 // a missing PIN still prompts for touch before failing with 6982.
 func (c *Card) authorizeKeyOp(key byte, s *slot) (uint16, error) {
+	if s.pinPolicy != pinPolicyNever && c.verifiedPINBlocked() {
+		return 0, notModeled("private key operation after a verified PIN became blocked")
+	}
 	if s.touchPolicy != touchPolicyNever {
 		cached, err := c.touchIsCached(key, s)
 		if err != nil {
@@ -861,6 +892,9 @@ func (c *Card) getData(p1, p2 byte, data []byte) ([]byte, uint16, error) {
 	if id == objectAttestation {
 		return encodeTLV(0x53, c.attestObjectValue()), swOK, nil
 	}
+	if pinProtected[id] && c.verifiedPINBlocked() {
+		return nil, 0, notModeled("GET DATA of %06x after a verified PIN became blocked", id)
+	}
 	if pinProtected[id] && !c.pinVerified {
 		return nil, swSecurityStatus, nil
 	}
@@ -903,7 +937,7 @@ func (c *Card) putData(p1, p2 byte, data []byte) ([]byte, uint16, error) {
 			if len(c.objects[later]) <= c.fw.fragileObject {
 				continue
 			}
-			// Trigger the modeled YubiKey 4 crash bug (see ErrCrashed).
+			// Trigger the modeled fragileObject crash bug (see ErrCrashed).
 			c.deleteObject(id, at)
 			c.crashedObjects = true
 			return nil, 0, c.crash("PUT DATA of object %06x (%d bytes), which has object %06x (%d bytes) after it, on firmware %v",

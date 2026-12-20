@@ -16,10 +16,10 @@ import (
 
 // TestImportP256Key checks IMPORT ASYMMETRIC KEY of a host-generated P-256 key
 // with the measured template (06 scalar, AA PIN policy, AB touch policy) on
-// 5.7.4 and 5.7.4 FIPS, with the credentials changed as in the hardware probe
-// E.import_p256, and that unmeasured imports fail closed without touching the
-// slot: on other firmware, with unmeasured templates, and on 5.7.4 FIPS with
-// the factory credentials.
+// every measured firmware, with the credentials changed as in the hardware
+// probe E.import_p256, and that unmeasured imports fail closed without
+// touching the slot: on legacy firmware, with unmeasured templates, and on
+// 5.7.4 FIPS with the factory credentials.
 func TestImportP256Key(t *testing.T) {
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -29,9 +29,10 @@ func TestImportP256Key(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, fw := range measured574 {
+	for _, fw := range measuredFirmwares {
 		t.Run(fw.String(), func(t *testing.T) {
-			testImportP256Key(t, openWithTestCredentials(t, fakeTarget(t, fw, 12345678, fakeyk.PCSCProfileMacOS)), priv, scalar)
+			tg := fakeTarget(t, fw, 12345678, fakeyk.PCSCProfileMacOS)
+			testImportP256Key(t, tg, openWithTestCredentials(t, tg), priv, scalar)
 		})
 	}
 
@@ -56,29 +57,42 @@ func TestImportP256Key(t *testing.T) {
 }
 
 // testImportP256Key imports priv, whose private scalar is scalar, over yk,
-// which has the test credentials set and nothing authenticated.
-func testImportP256Key(t *testing.T, yk *pivtest.Conn, priv *ecdsa.PrivateKey, scalar []byte) {
+// a connection to tg with the test credentials set and nothing authenticated.
+func testImportP256Key(t *testing.T, tg target, yk *pivtest.Conn, priv *ecdsa.PrivateKey, scalar []byte) {
+	// wantEmpty checks that slot holds no key with GET METADATA, or with
+	// ATTEST on firmware before 5.3, which has no GET METADATA.
+	wantEmpty := func(slot byte, when string) {
+		t.Helper()
+		if tg.atLeast(5, 3) {
+			if _, err := yk.KeyMetadata(slot); !errors.Is(err, pivtest.ErrNotFound) {
+				t.Errorf("KeyMetadata(%02x) %s: %v, want ErrNotFound", slot, when, err)
+			}
+		} else if _, err := yk.Attest(slot); !errors.Is(err, pivtest.ErrNotFound) {
+			t.Errorf("Attest(%02x) %s: %v, want ErrNotFound", slot, when, err)
+		}
+	}
+
 	err := yk.ImportECKey(nil, 0x82, pivtest.AlgECCP256, scalar, pivtest.PINPolicyOnce, pivtest.TouchPolicyNever)
 	if !errors.Is(err, pivtest.SWError(pivtest.SWSecurityStatus)) {
 		t.Fatalf("ImportECKey(82) without the management key: %v, want SW 6982", err)
 	}
-	if _, err := yk.KeyMetadata(0x82); !errors.Is(err, pivtest.ErrNotFound) {
-		t.Errorf("KeyMetadata(82) after a refused import: %v, want ErrNotFound", err)
-	}
+	wantEmpty(0x82, "after a refused import")
 
 	err = yk.ImportECKey(testKey, 0x82, pivtest.AlgECCP256, scalar, pivtest.PINPolicyOnce, pivtest.TouchPolicyNever)
 	if err != nil {
 		t.Fatalf("ImportECKey(82): %v", err)
 	}
-	meta, err := yk.KeyMetadata(0x82)
-	if err != nil {
-		t.Fatalf("KeyMetadata(82): %v", err)
-	}
-	if meta.Alg != pivtest.AlgECCP256 || meta.Origin != pivtest.OriginImported ||
-		meta.PINPolicy != pivtest.PINPolicyOnce || meta.TouchPolicy != pivtest.TouchPolicyNever || !priv.PublicKey.Equal(meta.Pub) {
-		t.Errorf("KeyMetadata(82) = alg %#02x, origin %#02x, policies %#02x/%#02x, imported key %v; want alg %#02x, origin %#02x, policies %#02x/%#02x, imported key true",
-			meta.Alg, meta.Origin, meta.PINPolicy, meta.TouchPolicy, priv.PublicKey.Equal(meta.Pub),
-			pivtest.AlgECCP256, pivtest.OriginImported, pivtest.PINPolicyOnce, pivtest.TouchPolicyNever)
+	if tg.atLeast(5, 3) {
+		meta, err := yk.KeyMetadata(0x82)
+		if err != nil {
+			t.Fatalf("KeyMetadata(82): %v", err)
+		}
+		if meta.Alg != pivtest.AlgECCP256 || meta.Origin != pivtest.OriginImported ||
+			meta.PINPolicy != pivtest.PINPolicyOnce || meta.TouchPolicy != pivtest.TouchPolicyNever || !priv.PublicKey.Equal(meta.Pub) {
+			t.Errorf("KeyMetadata(82) = alg %#02x, origin %#02x, policies %#02x/%#02x, imported key %v; want alg %#02x, origin %#02x, policies %#02x/%#02x, imported key true",
+				meta.Alg, meta.Origin, meta.PINPolicy, meta.TouchPolicy, priv.PublicKey.Equal(meta.Pub),
+				pivtest.AlgECCP256, pivtest.OriginImported, pivtest.PINPolicyOnce, pivtest.TouchPolicyNever)
+		}
 	}
 	if err := yk.VerifyPIN(testPIN); err != nil {
 		t.Fatal(err)
@@ -125,24 +139,49 @@ func testImportP256Key(t *testing.T, yk *pivtest.Conn, priv *ecdsa.PrivateKey, s
 	if _, sw, err := yk.Transmit(cmd); !errors.Is(err, fakeyk.ErrNotModeled) {
 		t.Errorf("IMPORT ASYMMETRIC KEY with an unknown tag = %04x, %v, want ErrNotModeled", sw, err)
 	}
-	if _, err := yk.KeyMetadata(0x83); !errors.Is(err, pivtest.ErrNotFound) {
-		t.Errorf("KeyMetadata(83) after unmodeled imports: %v, want ErrNotFound", err)
-	}
+	wantEmpty(0x83, "after unmodeled imports")
 }
 
 // TestMoveAndDeleteKey checks MOVE KEY (P1 destination, P2 source) and DELETE
 // KEY (P1 FF) on 5.7.4 and 5.7.4 FIPS, with the credentials changed as in the
-// hardware probe E.move_delete, and that unmeasured moves fail closed without
-// touching either slot: on other firmware, and on 5.7.4 FIPS after the
-// factory management key is restored. Hardware was measured signing with and
-// deleting a moved key, but not reporting its metadata or attesting it, which
-// fail closed.
+// hardware probe E.move_delete, that 5.2.4 and 5.4 answer them with SW 6D00,
+// and that unmeasured moves fail closed without touching either slot: on
+// legacy firmware, and on 5.7.4 FIPS after the factory management key is
+// restored. Hardware was measured signing with and deleting a moved key, but
+// not reporting its metadata or attesting it, which fail closed.
 func TestMoveAndDeleteKey(t *testing.T) {
 	for _, fw := range measured574 {
 		t.Run(fw.String(), func(t *testing.T) {
 			yk := fakeTarget(t, fw, 12345678, fakeyk.PCSCProfileMacOS).open(t)
 			setCredentials(t, yk)
 			testMoveAndDeleteKey(t, yk)
+		})
+	}
+
+	// Hardware sent only MOVE KEY; fakeyk answers DELETE KEY, the same
+	// instruction, alike.
+	for _, fw := range []*fakeyk.Firmware{fakeyk.Firmware524, fakeyk.Firmware542FIPS, fakeyk.Firmware543FIPS} {
+		t.Run(fw.String(), func(t *testing.T) {
+			yk := fakeTarget(t, fw, 12345678, fakeyk.PCSCProfileMacOS).open(t)
+			setCredentials(t, yk)
+			pub, err := yk.GenerateKey(testKey, 0x82, pivtest.AlgECCP256, pivtest.PINPolicyOnce, pivtest.TouchPolicyNever)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unsupported := pivtest.SWError(pivtest.SWInsNotSupported)
+			if err := yk.MoveKey(nil, 0x83, 0x82); !errors.Is(err, unsupported) {
+				t.Errorf("MoveKey(83, 82): %v, want SW 6D00", err)
+			}
+			if err := yk.DeleteKey(nil, 0x82); !errors.Is(err, unsupported) {
+				t.Errorf("DeleteKey(82): %v, want SW 6D00", err)
+			}
+			if err := yk.VerifyPIN(testPIN); err != nil {
+				t.Fatal(err)
+			}
+			digest := sha256.Sum256([]byte("kept"))
+			if _, err := yk.Sign(0x82, pivtest.AlgECCP256, pub, digest[:], ""); err != nil {
+				t.Errorf("Sign(82) after refused MOVE and DELETE: %v", err)
+			}
 		})
 	}
 

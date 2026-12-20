@@ -65,7 +65,7 @@ func TestDiscoveryObject(t *testing.T) {
 		// PIN usage policy: PIV application PIN only, no global PIN.
 		{Tag: 0x5f2f, Value: []byte{0x40, 0x00}},
 	}
-	for _, fw := range fakeyk.Firmwares() {
+	for _, fw := range allFirmwares() {
 		t.Run(fw.String(), func(t *testing.T) {
 			yk := fakeTarget(t, fw, 12345678, fakeyk.PCSCProfileMacOS).connect(t)
 			resp, sw, err := yk.Transmit([]byte{0x00, pivtest.InsGetData, 0x3f, 0xff, 0x03, 0x5c, 0x01, 0x7e})
@@ -94,14 +94,15 @@ func TestDiscoveryObject(t *testing.T) {
 // without a key: 00, 96, and 99 report SW 6A88 (reference data not found) on
 // firmware that models the measured parameter validation, and fail closed
 // elsewhere. References that hardware was not measured on, such as 7F, fail
-// closed on every firmware.
+// closed on every firmware. Firmware before 5.3, such as 5.2.4, answers GET
+// METADATA with SW 6D00.
 func TestMetadataAttestationAndUnmodeled(t *testing.T) {
 	type profile struct {
 		name string
 		fw   *fakeyk.Firmware
 	}
 	var profiles []profile
-	for _, fw := range fakeyk.Firmwares() {
+	for _, fw := range allFirmwares() {
 		profiles = append(profiles, profile{fw.String(), fw})
 	}
 	profiles = append(profiles, profile{fakeyk.Firmware437NotSupported.String() + " FunctionNotSupported", fakeyk.Firmware437NotSupported})
@@ -172,7 +173,8 @@ func TestMetadataAttestationAndUnmodeled(t *testing.T) {
 				t.Errorf("GET METADATA f9 exponent = %x, want attestation certificate exponent %x", key[1].Value, e)
 			}
 
-			// The firmware ignores P1, as measured on 5.7.4 (B.metadata_pin.nonzero_p1).
+			// The firmware ignores P1, as measured on 5.4 and 5.7.4
+			// (B.metadata_pin.nonzero_p1).
 			cmd := []byte{0x00, pivtest.InsGetMetadata, 0x01, 0xf9}
 			if got, sw, err := yk.Transmit(cmd); measured && (err != nil || sw != pivtest.SWOK || !bytes.Equal(got, resp)) {
 				t.Errorf("GET METADATA f9 with P1 01 = %x, %04x, %v, want the P1 00 response", got, sw, err)
@@ -200,7 +202,7 @@ func TestPutDataSizeCeiling(t *testing.T) {
 	// PUT DATA wraps the value in 5C 03 <id> 53 82 <len>, 9 bytes in total, so
 	// 3063 bytes is the largest value within the 3072-byte command limit.
 	const fits, tooLong, swWrongLength = 0x5fa001, 0x5fa002, 0x6700
-	for _, fw := range fakeyk.Firmwares() {
+	for _, fw := range allFirmwares() {
 		t.Run(fw.String(), func(t *testing.T) {
 			yk := fakeTarget(t, fw, 12345678, fakeyk.PCSCProfileMacOS).open(t)
 			value := patternedValue(0x01, 3063)
@@ -218,12 +220,13 @@ func TestPutDataSizeCeiling(t *testing.T) {
 }
 
 func TestStorageExhaustion(t *testing.T) {
-	// All objects stay below the 2805-byte YubiKey 4 threshold beyond which
-	// modifying or deleting an older object crashes the card (fakeyk.ErrCrashed),
-	// and only the most recently written object is ever deleted.
+	// All objects stay below the 2805-byte threshold of firmware before 5.4.3
+	// (4.3.7, 5.2.4, and 5.4.2 FIPS) beyond which modifying or deleting an
+	// older object crashes the card (fakeyk.ErrCrashed), and only the most
+	// recently written object is ever modified or deleted.
 	const capacity, fillSize, swNotEnoughMemory = 51193, 2000, 0x6a84
 	key := pivtest.DefaultMgmtKey
-	for _, fw := range fakeyk.Firmwares() {
+	for _, fw := range allFirmwares() {
 		t.Run(fw.String(), func(t *testing.T) {
 			yk := fakeTarget(t, fw, 12345678, fakeyk.PCSCProfileMacOS).open(t)
 			// The device attestation object counts with its whole container,
@@ -291,13 +294,13 @@ func TestStorageExhaustion(t *testing.T) {
 }
 
 // TestGetDataNotFound checks that GET DATA of a PIN-protected object without
-// the PIN reports SW 6982, and the requests that real 5.7.4 hardware answers
+// the PIN reports SW 6982, and the requests that every measured key answers
 // with SW 6A82 (file not found) even without the PIN: invalid P1/P2, which
 // are rejected before the PIN check, and 7F61, which is not stored. Firmware
 // that does not model the measured parameter validation fails closed on them.
 func TestGetDataNotFound(t *testing.T) {
 	printedInfo := []byte{0x5c, 0x03, 0x5f, 0xc1, 0x09}
-	for _, fw := range fakeyk.Firmwares() {
+	for _, fw := range allFirmwares() {
 		t.Run(fw.String(), func(t *testing.T) {
 			yk := fakeTarget(t, fw, 12345678, fakeyk.PCSCProfileMacOS).connect(t)
 			if resp, sw, err := yk.Transmit(shortAPDU(pivtest.InsGetData, 0x3f, 0xff, printedInfo)); err != nil || sw != pivtest.SWSecurityStatus {

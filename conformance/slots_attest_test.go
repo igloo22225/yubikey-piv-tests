@@ -98,7 +98,7 @@ var (
 // when GENERATE ASYMMETRIC KEY PAIR omits both policy tags, and that
 // unmodeled policy omissions fail closed.
 func TestGenerateDefaultPolicies(t *testing.T) {
-	for _, fw := range fakeyk.Firmwares() {
+	for _, fw := range allFirmwares() {
 		t.Run(fw.String(), func(t *testing.T) {
 			testGenerateDefaultPolicies(t, fakeTarget(t, fw, 12345678, fakeyk.PCSCProfileMacOS))
 		})
@@ -268,9 +268,25 @@ type attestationDevice struct {
 	sigAlg              []byte // signature algorithm identifier, with the default CA
 }
 
+// defaultAttestationDevice returns a measured device attestation certificate
+// of derBytes bytes with fakeyk's default common names and validity, which
+// the 5.2.4 and 5.4 keys share.
+func defaultAttestationDevice(derBytes int) *attestationDevice {
+	return &attestationDevice{
+		subject:   "Yubico PIV Attestation",
+		issuer:    "Yubico PIV Root CA Serial 263751",
+		notBefore: time.Date(2016, 3, 14, 0, 0, 0, 0, time.UTC),
+		notAfter:  time.Date(2052, 4, 17, 0, 0, 0, 0, time.UTC),
+		derBytes:  derBytes,
+		sigAlg:    algSHA256WithRSA,
+	}
+}
+
 var attestationProfiles = map[*fakeyk.Firmware]attestationProfile{
 	fakeyk.Firmware437:     {version: []byte{4, 3, 7}},
-	fakeyk.Firmware543FIPS: {version: []byte{5, 4, 3}, formFactor: []byte{0x84}, fipsMode: []byte{0x02, 0x01, 0x07}, ca: true},
+	fakeyk.Firmware524:     {version: []byte{5, 2, 4}, formFactor: []byte{0x01}, device: defaultAttestationDevice(746)},
+	fakeyk.Firmware542FIPS: {version: []byte{5, 4, 2}, formFactor: []byte{0x84}, fipsMode: []byte{0x02, 0x01, 0x04}, ca: true, device: defaultAttestationDevice(785)},
+	fakeyk.Firmware543FIPS: {version: []byte{5, 4, 3}, formFactor: []byte{0x84}, fipsMode: []byte{0x02, 0x01, 0x07}, ca: true, device: defaultAttestationDevice(785)},
 	fakeyk.Firmware571:     {version: []byte{5, 7, 1}, formFactor: []byte{0x05}, ca: true},
 	fakeyk.Firmware574: {version: []byte{5, 7, 4}, formFactor: []byte{0x03}, ca: true, device: &attestationDevice{
 		subject:   "YubiKey PIV Attestation",
@@ -318,7 +334,7 @@ func TestAttestExtensionsAndChain(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, fw := range fakeyk.Firmwares() {
+	for _, fw := range allFirmwares() {
 		want, ok := attestationProfiles[fw]
 		if !ok {
 			t.Errorf("%v: no expected attestation profile", fw)
@@ -500,7 +516,7 @@ func checkAttestExtension(t *testing.T, what string, cert *x509.Certificate, id 
 // TestAll24Slots fills every PIV key slot and its certificate object, then
 // checks that no slot's key or object collides with another's.
 func TestAll24Slots(t *testing.T) {
-	for _, fw := range fakeyk.Firmwares() {
+	for _, fw := range allFirmwares() {
 		t.Run(fw.String(), func(t *testing.T) {
 			testAll24Slots(t, fakeTarget(t, fw, 12345678, fakeyk.PCSCProfileMacOS))
 		})

@@ -31,6 +31,9 @@ func (c *Card) transmit(cmd []byte) ([]byte, error) {
 		if ins != insPutData {
 			return nil, notModeled("command %#02x with %d bytes of data", ins, len(data))
 		}
+		// The rejected command intervenes like any other, so it consumes a
+		// pending one-way management key challenge (see pivCommand).
+		c.oneWayChallenge = nil
 		return c.respond(nil, swWrongLength, 0), nil
 	}
 	if cla == 0x10 {
