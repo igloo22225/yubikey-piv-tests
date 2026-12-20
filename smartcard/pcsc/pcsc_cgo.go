@@ -13,6 +13,10 @@ package pcsc
 #endif
 #include <stdlib.h>
 
+#ifndef PCSCLITE_VERSION_NUMBER
+#define PCSCLITE_VERSION_NUMBER ""
+#endif
+
 static LONG pcsc_transmit(SCARDHANDLE hCard, DWORD proto, const BYTE *tx, DWORD txLen, BYTE *rx, DWORD *rxLen) {
 	return SCardTransmit(hCard, proto == SCARD_PROTOCOL_T1 ? SCARD_PCI_T1 : SCARD_PCI_T0, tx, txLen, NULL, rx, rxLen);
 }
@@ -22,6 +26,7 @@ import "C"
 import (
 	"bytes"
 	"fmt"
+	"runtime"
 	"sync"
 	"unsafe"
 
@@ -108,6 +113,43 @@ type conn struct {
 	proto   C.DWORD
 	recvBuf []byte
 	closed  bool
+}
+
+func (c *conn) CardInfo() (smartcard.CardInfo, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out smartcard.CardInfo
+	if c.closed {
+		return out, &smartcard.Error{Op: "SCardStatus", Code: scardEInvalidHandle}
+	}
+	var atr [C.MAX_ATR_SIZE]byte
+	n := C.DWORD(len(atr))
+	// PCSC.framework requires a length pointer even when no reader-name
+	// buffer is requested. Request only the name length, never its contents.
+	var readerNameLen, state, proto C.DWORD
+	rc := C.SCardStatus(c.handle, nil, &readerNameLen, &state, &proto, (*C.BYTE)(unsafe.Pointer(&atr[0])), &n)
+	if err := scardErr("SCardStatus", rc); err != nil {
+		return out, err
+	}
+	if n == 0 || uint64(n) > uint64(len(atr)) {
+		return out, fmt.Errorf("pcsc: invalid ATR length %d", n)
+	}
+	switch proto {
+	case C.SCARD_PROTOCOL_T0:
+		out.Protocol = "T=0"
+	case C.SCARD_PROTOCOL_T1:
+		out.Protocol = "T=1"
+	default:
+		return out, fmt.Errorf("pcsc: unknown active protocol %#x", proto)
+	}
+	out.ATR = bytes.Clone(atr[:n])
+	if runtime.GOOS == "darwin" {
+		out.Stack = "PCSC.framework"
+	} else {
+		out.Stack = "pcsc-lite"
+		out.BuildVersion = C.PCSCLITE_VERSION_NUMBER
+	}
+	return out, nil
 }
 
 func (c *conn) Begin() error {

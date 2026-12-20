@@ -67,6 +67,19 @@ type Conn interface {
 	Close(d Disposition) error
 }
 
+// CardInfo is transport provenance for an already-open handle. BuildVersion,
+// when available, identifies the PC/SC headers, not the running service.
+type CardInfo struct {
+	ATR                           []byte
+	Protocol, Stack, BuildVersion string
+}
+
+// CardInfoProvider is an optional capability of Conn. It does not reconnect,
+// transmit any command, or expose the underlying card handle.
+type CardInfoProvider interface {
+	CardInfo() (CardInfo, error)
+}
+
 // PCSCErr is implemented by errors carrying an underlying PC/SC status code.
 type PCSCErr interface {
 	error

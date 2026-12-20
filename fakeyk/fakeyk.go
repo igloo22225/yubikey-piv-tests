@@ -626,6 +626,8 @@ func (c *Card) Plug() {
 // connection still holds a transaction on [PCSCProfileMacOS] (which ignores
 // the disposition; [PCSCProfileLinuxPCSCLite] honors it, and returns
 // [ErrNotModeled] if a different connection holds the transaction).
+// The backend also implements AdvanceReader(string, time.Duration) error to
+// advance the named card's simulated clock without opening a connection.
 func NewBackend(cards ...*Card) smartcard.Backend {
 	return &backend{cards: cards}
 }
@@ -659,6 +661,18 @@ func (b *backend) Readers() ([]string, error) {
 		}
 	}
 	return names, nil
+}
+
+// AdvanceReader advances one reader's simulated clock even while its last
+// handle is closed. It does not connect to, select, or wake the card.
+func (b *backend) AdvanceReader(reader string, d time.Duration) error {
+	for i, c := range b.cards {
+		if reader == b.readerName(i) {
+			c.Advance(d)
+			return nil
+		}
+	}
+	return &smartcard.Error{Op: "AdvanceReader", Code: smartcard.SCardEUnknownReader}
 }
 
 func (b *backend) Connect(reader string, mode smartcard.ShareMode) (smartcard.Conn, error) {
