@@ -15,10 +15,6 @@ func TestHardwareReportParity543FIPS(t *testing.T) {
 	runHardwareReportParity(t, hardwareParitySpec{
 		fw:   fakeyk.Firmware543FIPS,
 		path: "../testdata/hardware/5.4.3-fips.json",
-		// No OATH access key was set on this key, so SELECT OATH answered the
-		// factory 15 bytes, whose length the fake reproduces (its 8-byte
-		// device identifier derives from the serial number).
-		oathSelectIgnoreLen: false,
 		explicitlyExcluded: map[string]string{
 			"C.fips_factory_credentials": "skipped on FIPS firmware before 5.7, where P.provisioning and P.protected_object measure that the factory-credential gate is absent",
 			"H.idle_lifecycle":           parityIdleLifecycle,
@@ -28,11 +24,10 @@ func TestHardwareReportParity543FIPS(t *testing.T) {
 
 // TestFirmware543FIPSSpecifics checks what sets fakeyk.Firmware543FIPS apart
 // from the other profiles, with the content that its hardware report keeps
-// only as lengths and private captures showed: the exact SELECT OTP response
-// and the structure of the SELECT OATH response. It also checks the
-// single-page READ CONFIG, RESET refused unless both the PIN and the PUK are
-// blocked, and the fragile object trials completing without a crash and
-// followed by a successful RESET.
+// only as lengths and private captures showed: the exact SELECT OTP response.
+// It also checks the single-page READ CONFIG, RESET refused unless both the
+// PIN and the PUK are blocked, and the fragile object trials completing
+// without a crash and followed by a successful RESET.
 func TestFirmware543FIPSSpecifics(t *testing.T) {
 	const serial = 12345678
 	open := func(t *testing.T) *pivtest.Conn {
@@ -52,11 +47,6 @@ func TestFirmware543FIPSSpecifics(t *testing.T) {
 			// The version, then the OTP status: program sequence 01 and touch
 			// level 01 00.
 			{"OTP", pivtest.AIDOTP, 6, []byte{0x05, 0x04, 0x03, 0x01, 0x01, 0x00}},
-			// The version (79) and an 8-byte device identifier (71), without
-			// the challenge (74) and algorithm (7B) of an access key. The
-			// hardware identifier is device-unique; the fake's is derived
-			// from the serial number, so only the structure is checked.
-			{"OATH", pivtest.AIDOATH, 15, []byte{0x79, 0x03, 0x05, 0x04, 0x03, 0x71, 0x08}},
 			{"OpenPGP", pivtest.AIDOpenPGP, 0, nil},
 		} {
 			if data, sw, err := yk.SelectApplet(tc.aid); err != nil || sw != pivtest.SWOK || len(data) != tc.size || !bytes.HasPrefix(data, tc.prefix) {
@@ -70,20 +60,12 @@ func TestFirmware543FIPSSpecifics(t *testing.T) {
 		if _, err := yk.SelectManagement(); err != nil {
 			t.Fatal(err)
 		}
-		// Every page is the same 38 bytes of TLVs, ending with tags 0A and 0F:
-		// unlike page 0 of paged firmware, without tags 20, 21, and the
-		// more-data tag (10).
-		want := slices.Concat([]byte{38},
-			[]byte{0x01, 0x02, 0x03, 0x3f},             // USB applications supported
-			[]byte{0x03, 0x02, 0x02, 0x3b},             // USB applications enabled: without YubiHSM Auth (0100)
+		// Every page is the same 14 bytes of TLVs: unlike page 0 of paged
+		// firmware, without the more-data tag (10).
+		want := slices.Concat([]byte{14},
 			[]byte{0x02, 0x04, 0x00, 0xbc, 0x61, 0x4e}, // serial number (12345678)
 			[]byte{0x04, 0x01, 0x84},                   // form factor: USB-C nano, FIPS
 			[]byte{0x05, 0x03, 0x05, 0x04, 0x03},       // firmware version
-			[]byte{0x06, 0x02, 0x00, 0x00},             // auto-eject timeout
-			[]byte{0x07, 0x01, 0x0f},                   // challenge-response timeout
-			[]byte{0x08, 0x01, 0x00},                   // device flags
-			[]byte{0x0a, 0x01, 0x00},                   // configuration lock
-			[]byte{0x0f, 0x01, 0x00},                   // IAP detection
 		)
 		for page := range byte(4) {
 			if data, sw, err := yk.ReadConfig(page); err != nil || sw != pivtest.SWOK || !bytes.Equal(data, want) {

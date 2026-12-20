@@ -2,9 +2,9 @@ package fakeyk
 
 import "time"
 
-// Firmware574FIPS models a YubiKey 5C Nano FIPS with OTP and OATH
-// disabled. The redacted hardware report testdata/hardware/5.7.4-fips.json
-// measures it directly with 93 probes. The 80 functional probes cover the
+// Firmware574FIPS models a YubiKey 5C Nano FIPS with OTP disabled. The
+// redacted hardware report testdata/hardware/5.7.4-fips.json measures it
+// directly with 93 probes. The 80 functional probes cover the
 // identity, READ CONFIG, attestation certificate, storage, algorithms,
 // applications, APDU framing, one-way management key authentication,
 // refusal to restore the factory PIN and PUK, and the IMPORT KEY, MOVE
@@ -22,11 +22,11 @@ import "time"
 // length or omits were observed in private unredacted captures: the
 // attestation certificate's common names and validity dates, its RSA
 // signature algorithm identifiers without NULL parameters
-// (attestOmitSigAlgNull), and the READ CONFIG part number (tag 13).
-// shortPUK stays unmodeled because longPIN rejects shorter PUKs with SW
-// 6985 first. The report has no G.fragile_* trial: fragileObject = 0 is
-// carried from earlier hardware evidence, the clean 3000-byte trials of
-// testdata/hardware/5.4.3-fips.json, rather than measured on this device.
+// (attestOmitSigAlgNull). shortPUK stays unmodeled because longPIN rejects
+// shorter PUKs with SW 6985 first. The report has no G.fragile_* trial:
+// fragileObject = 0 is carried from earlier hardware evidence, the clean
+// 3000-byte trials of testdata/hardware/5.4.3-fips.json, rather than
+// measured on this device.
 var Firmware574FIPS = &Firmware{
 	version:              [3]byte{5, 7, 4},
 	fips:                 true,
@@ -34,9 +34,6 @@ var Firmware574FIPS = &Firmware{
 	formFactor:           0x84,
 	attestationCA:        true,
 	openpgp:              featureSupported,
-	hsmauth:              featureSupported,
-	oath:                 featureUnsupported,
-	fido:                 featureUnsupported,
 	chunk:                256,
 	moreZero:             true,
 	framing:              featureSupported,
@@ -68,11 +65,5 @@ var Firmware574FIPS = &Firmware{
 	attestNotAfter:       time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
 	attestContainerFull:  true,
 	attestOmitSigAlgNull: true,
-	readConfig: &readConfigProfile{
-		paged:        true,
-		usbSupported: 0x033d,
-		usbEnabled:   0x031c,
-		partNumber:   "78CLUFX5000P",
-		fipsCapable:  0x001f,
-	},
+	readConfig:           readConfigPaged,
 }

@@ -25,9 +25,6 @@ func TestHardwareReportParity542FIPS(t *testing.T) {
 				"gate it tests; P.provisioning and P.protected_object measure that 5.4.2 FIPS has no such gate",
 			"H.idle_lifecycle": parityIdleLifecycle,
 		},
-		// The key's OATH application had an access password, so its SELECT
-		// response also carried a challenge.
-		oathSelectIgnoreLen: true,
 	})
 }
 
@@ -66,24 +63,17 @@ func TestFirmware542FIPSSpecifics(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := []pivtest.TLV{
-			{Tag: 0x01, Value: []byte{0x02, 0x37}},                               // USB applications supported
-			{Tag: 0x03, Value: []byte{0x02, 0x33}},                               // USB applications enabled
 			{Tag: 0x02, Value: binary.BigEndian.AppendUint32(nil, paritySerial)}, // serial number
 			{Tag: 0x04, Value: []byte{0x84}},                                     // form factor: USB-C nano, FIPS
 			{Tag: 0x05, Value: []byte{0x05, 0x04, 0x02}},                         // firmware version
-			{Tag: 0x06, Value: []byte{0x00, 0x00}},                               // auto-eject timeout
-			{Tag: 0x07, Value: []byte{0x0f}},                                     // challenge-response timeout
-			{Tag: 0x08, Value: []byte{0x00}},                                     // device flags
-			{Tag: 0x0a, Value: []byte{0x00}},                                     // configuration lock
-			{Tag: 0x0f, Value: []byte{0x00}},                                     // IAP detection
 		}
 		equalTLV := func(a, b pivtest.TLV) bool { return a.Tag == b.Tag && bytes.Equal(a.Value, b.Value) }
 		// Every page answers the same single page, which announces no more
 		// pages (tag 10).
 		for page := range byte(4) {
 			data, sw, err := yk.ReadConfig(page)
-			if err != nil || sw != pivtest.SWOK || len(data) != 39 || data[0] != 38 {
-				t.Errorf("READ CONFIG page %d = %x, SW %04x, %v, want 39 bytes starting with length 38, SW 9000", page, data, sw, err)
+			if err != nil || sw != pivtest.SWOK || len(data) != 15 || data[0] != 14 {
+				t.Errorf("READ CONFIG page %d = %x, SW %04x, %v, want 15 bytes starting with length 14, SW 9000", page, data, sw, err)
 				continue
 			}
 			if got, err := pivtest.ParseTLVs(data[1:]); err != nil || !slices.EqualFunc(got, want, equalTLV) {

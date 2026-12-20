@@ -107,7 +107,10 @@ func TestReportCheckpoint(t *testing.T) {
 func TestReportPublicConformanceFacts(t *testing.T) {
 	r := newTestReport()
 	r.Probes["H.share_modes"] = ProbeResult{Status: "ok", Facts: map[string]any{
-		"shared_with_exclusive_outcome": "guard_rejected", "exclusive_with_exclusive_outcome": "pcsc_error",
+		"exclusive_with_exclusive_outcome": "pcsc_error", "exclusive_with_exclusive_pcsc_name": "SCARD_E_SHARING_VIOLATION",
+		// Older collectors also attempted a shared connection, which the local
+		// guard always refused before PC/SC; that is not a measurement.
+		"shared_with_exclusive_outcome": "guard_rejected",
 	}}
 	r.Probes["C.pin_puk_recovery"] = ProbeResult{Status: "ok", Facts: map[string]any{
 		"verified_after_unblock": false, "recovery_verified": true,
@@ -116,8 +119,8 @@ func TestReportPublicConformanceFacts(t *testing.T) {
 		"short_selector.invalid_params": map[string]any{"start_sw": "6a80", "end_sw": "6a80", "chunk_bytes": []int{0}},
 	}}
 	public := RedactReport(r)
-	if got := public.Probes["H.share_modes"].Facts; got["shared_with_exclusive_outcome"] != "guard_rejected" || got["exclusive_with_exclusive_outcome"] != "pcsc_error" {
-		t.Errorf("guard and PC/SC outcomes: %v", got)
+	if got := public.Probes["H.share_modes"].Facts; got["exclusive_with_exclusive_outcome"] != "pcsc_error" || got["exclusive_with_exclusive_pcsc_name"] != "SCARD_E_SHARING_VIOLATION" || got["shared_with_exclusive_outcome"] != nil {
+		t.Errorf("PC/SC outcome: %v", got)
 	}
 	if got := public.Probes["C.pin_puk_recovery"].Facts; got["verified_after_unblock"] != false || got["recovery_verified"] != true {
 		t.Errorf("lost lifecycle facts: %v", got)

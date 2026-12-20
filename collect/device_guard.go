@@ -37,10 +37,7 @@ func deviceApplet(aid []byte) string {
 	case deviceManagement:
 		return deviceManagement
 	case "\xd2\x76\x00\x01\x24\x01", // OpenPGP
-		"\xa0\x00\x00\x05\x27\x21\x01",     // OATH
-		"\xa0\x00\x00\x06\x47\x2f\x00\x01", // FIDO
-		"\xa0\x00\x00\x05\x27\x21\x07\x01", // YubiHSM Auth
-		"\xa0\x00\x00\x03\x09":             // absent test AID
+		"\xa0\x00\x00\x03\x09": // absent test AID
 		return string(aid)
 	}
 	return ""

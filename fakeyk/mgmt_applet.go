@@ -2,8 +2,6 @@ package fakeyk
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/binary"
 	"fmt"
 	"slices"
 )
@@ -16,8 +14,6 @@ const (
 	appletOTP
 	appletManagement
 	appletOpenPGP
-	appletHSMAUTH
-	appletOATH
 )
 
 var (
@@ -25,9 +21,6 @@ var (
 	aidOTP        = []byte{0xa0, 0x00, 0x00, 0x05, 0x27, 0x20, 0x01}
 	aidManagement = []byte{0xa0, 0x00, 0x00, 0x05, 0x27, 0x47, 0x11, 0x17}
 	aidOpenPGP    = []byte{0xd2, 0x76, 0x00, 0x01, 0x24, 0x01}
-	aidOATH       = []byte{0xa0, 0x00, 0x00, 0x05, 0x27, 0x21, 0x01}
-	aidHSMAUTH    = []byte{0xa0, 0x00, 0x00, 0x05, 0x27, 0x21, 0x07, 0x01}
-	aidFIDO       = []byte{0xa0, 0x00, 0x00, 0x06, 0x47, 0x2f, 0x00, 0x01}
 	// aidNone is an unknown AID that returns SW 6A82 on real hardware,
 	// exercising failedSelectDeselects.
 	aidNone = []byte{0xa0, 0x00, 0x00, 0x03, 0x09}
@@ -53,7 +46,7 @@ func (c *Card) dispatch(ins, p1, p2 byte, data []byte) ([]byte, uint16, error) {
 		}
 		return nil, 0, notModeled("OTP application instruction %#02x %#02x", ins, p1)
 	case appletManagement:
-		if ins == insReadConfig && p2 == 0x00 && len(data) == 0 && (c.fw.prerelease || c.fw.readConfig != nil) {
+		if ins == insReadConfig && p2 == 0x00 && len(data) == 0 && (c.fw.prerelease || c.fw.readConfig != readConfigUnmodeled) {
 			return c.deviceInfo(p1)
 		}
 		if ins == insVerify || ins == insGetVersion {
@@ -70,10 +63,6 @@ func (c *Card) dispatch(ins, p1, p2 byte, data []byte) ([]byte, uint16, error) {
 			return nil, 0x6b00, nil
 		}
 		return nil, 0, notModeled("OpenPGP application instruction %#02x", ins)
-	case appletHSMAUTH:
-		return nil, 0, notModeled("YubiHSM Auth application instruction %#02x", ins)
-	case appletOATH:
-		return nil, 0, notModeled("OATH application instruction %#02x", ins)
 	default:
 		if ins == insVerify || ins == insGenerate || ins == insGetVersion {
 			return nil, swInsNotSupported, nil
@@ -128,32 +117,16 @@ func (c *Card) selectApplet(p1, p2 byte, aid []byte) ([]byte, uint16, error) {
 		c.applet = appletOpenPGP
 		c.pivSession = pivSession{}
 		return nil, swOK, nil
-	case bytes.HasPrefix(aid, aidHSMAUTH) && c.fw.hsmauth == featureSupported:
-		c.applet = appletHSMAUTH
-		c.pivSession = pivSession{}
-		// The YubiHSM Auth application answers with its version (tag 79).
-		return encodeTLV(0x79, c.fw.reported()), swOK, nil
-	case bytes.HasPrefix(aid, aidOATH) && c.fw.oath == featureSupported:
-		c.applet = appletOATH
-		c.pivSession = pivSession{}
-		// The OATH application answers with its version (tag 79) and an
-		// 8-byte device identifier (tag 71), which the fake derives from the
-		// serial number.
-		id := sha256.Sum256(be32(c.serial))
-		return slices.Concat(encodeTLV(0x79, c.fw.reported()), encodeTLV(0x71, id[:8])), swOK, nil
 	case bytes.HasPrefix(aid, aidOTP), bytes.HasPrefix(aid, aidNone),
-		bytes.HasPrefix(aid, aidOpenPGP) && c.fw.openpgp == featureUnsupported,
-		bytes.HasPrefix(aid, aidHSMAUTH) && c.fw.hsmauth == featureUnsupported,
-		bytes.HasPrefix(aid, aidOATH) && c.fw.oath == featureUnsupported,
-		bytes.HasPrefix(aid, aidFIDO) && c.fw.fido == featureUnsupported:
+		bytes.HasPrefix(aid, aidOpenPGP) && c.fw.openpgp == featureUnsupported:
 		if c.fw.failedSelectDeselects {
 			c.applet = appletNone
 			c.pivSession = pivSession{}
 		}
 		return nil, swFileNotFound, nil
 	default:
-		// Applications the firmware profile leaves unmodeled, and the FIDO
-		// application even where it is available.
+		// Applications the firmware profile leaves unmodeled, and non-PIV
+		// applications that the fake does not model at all.
 		return nil, 0, notModeled("SELECT of application %x", aid)
 	}
 }
@@ -163,23 +136,26 @@ func (c *Card) selectApplet(p1, p2 byte, aid []byte) ([]byte, uint16, error) {
 const insReadConfig = 0x1d
 
 // deviceInfo returns a page of the management application's device
-// information (READ CONFIG).
+// information (READ CONFIG), with only the fields that matter to PIV (see
+// readConfigLayout). Hardware pages hold these fields among others, so
+// hwtest.Compare accepts a fake page whose TLVs all appear in the key's.
 func (c *Card) deviceInfo(page byte) ([]byte, uint16, error) {
 	if c.fw.prerelease {
 		return c.prereleaseDeviceInfo(page)
 	}
-	rc := c.fw.readConfig
-	if !rc.paged {
+	if c.fw.readConfig == readConfigSinglePage {
 		// Single-page firmware answers pages 0 to 3 with the same device
 		// information; later pages were not measured.
 		if page > 3 {
 			return nil, 0, notModeled("page %d of the device information", page)
 		}
-		return c.readConfigSinglePage(rc), swOK, nil
+		return deviceInfoPage(c.readConfigIdentity()...), swOK, nil
 	}
 	switch page {
 	case 0:
-		return c.readConfigPage0(rc), swOK, nil
+		return deviceInfoPage(append(c.readConfigIdentity(),
+			encodeTLV(0x10, []byte{0x01}), // more data: page 1
+		)...), swOK, nil
 	case 1:
 		// Hardware (A.read_config) was measured only with factory
 		// credentials, which report no FIPS-approved applications (tag 15),
@@ -187,7 +163,15 @@ func (c *Card) deviceInfo(page byte) ([]byte, uint16, error) {
 		if c.fw.fips && !c.factoryCredentials() {
 			return nil, 0, notModeled("READ CONFIG page 1 after a FIPS credential changed")
 		}
-		return c.readConfigPage1(rc), swOK, nil
+		var pinComplexity byte
+		if c.fw.pinComplexity {
+			pinComplexity = 0x01
+		}
+		return deviceInfoPage(
+			encodeTLV(0x15, []byte{0x00, 0x00}),    // FIPS-approved applications
+			encodeTLV(0x16, []byte{pinComplexity}), // PIN complexity
+			encodeTLV(0x18, []byte{0x00, 0x00}),    // reset-blocked applications
+		), swOK, nil
 	case 2, 3:
 		// Page 0 announces only page 1 (tag 10 = 01); pages 2 and 3 are empty.
 		return nil, swOK, nil
@@ -196,66 +180,15 @@ func (c *Card) deviceInfo(page byte) ([]byte, uint16, error) {
 	}
 }
 
-// readConfigHead returns tags 01 to 08, which start the device information
-// in both layouts.
-func (c *Card) readConfigHead(rc *readConfigProfile) [][]byte {
+// readConfigIdentity returns the fields that start the device information in
+// both layouts, in hardware order: the serial number, form factor, and
+// firmware version.
+func (c *Card) readConfigIdentity() [][]byte {
 	return [][]byte{
-		encodeTLV(0x01, binary.BigEndian.AppendUint16(nil, rc.usbSupported)), // USB applications supported
-		encodeTLV(0x03, binary.BigEndian.AppendUint16(nil, rc.usbEnabled)),   // USB applications enabled
-		encodeTLV(0x02, be32(c.serial)),                                      // serial number
-		encodeTLV(0x04, []byte{c.fw.formFactor}),                             // form factor
-		encodeTLV(0x05, c.fw.reported()),                                     // firmware version
-		encodeTLV(0x06, []byte{0x00, 0x00}),                                  // auto-eject timeout
-		encodeTLV(0x07, []byte{0x0f}),                                        // challenge-response timeout
-		encodeTLV(0x08, []byte{0x00}),                                        // device flags
+		encodeTLV(0x02, be32(c.serial)),          // serial number
+		encodeTLV(0x04, []byte{c.fw.formFactor}), // form factor
+		encodeTLV(0x05, c.fw.reported()),         // firmware version
 	}
-}
-
-// readConfigSinglePage returns the only page of the device information, with
-// the tags in the order a YubiKey 5.2.4 or 5.4.3 sends them: 38 bytes of
-// TLVs, or 46 with the NFC tags.
-func (c *Card) readConfigSinglePage(rc *readConfigProfile) []byte {
-	tlvs := c.readConfigHead(rc)
-	if rc.nfcSupported != 0 {
-		tlvs = append(tlvs,
-			encodeTLV(0x0d, binary.BigEndian.AppendUint16(nil, rc.nfcSupported)), // NFC applications supported
-			encodeTLV(0x0e, binary.BigEndian.AppendUint16(nil, rc.nfcEnabled)),   // NFC applications enabled
-		)
-	}
-	return deviceInfoPage(append(tlvs,
-		encodeTLV(0x0a, []byte{0x00}), // configuration lock
-		encodeTLV(0x0f, []byte{0x00}), // IAP detection
-	)...)
-}
-
-// readConfigPage0 returns page 0 of the device information, with the tags in
-// the order a YubiKey 5.7.4 sends them.
-func (c *Card) readConfigPage0(rc *readConfigProfile) []byte {
-	return deviceInfoPage(append(c.readConfigHead(rc),
-		encodeTLV(0x0a, []byte{0x00}),             // configuration lock
-		encodeTLV(0x0f, []byte{0x00}),             // IAP detection
-		encodeTLV(0x20, []byte{0x00, 0x00, 0x00}), // fingerprint sensor version
-		encodeTLV(0x21, []byte{0x00, 0x00, 0x00}), // STM version
-		encodeTLV(0x10, []byte{0x01}),             // more data: page 1
-	)...)
-}
-
-// readConfigPage1 returns page 1 of the device information.
-func (c *Card) readConfigPage1(rc *readConfigProfile) []byte {
-	var pinComplexity byte
-	if c.fw.pinComplexity {
-		pinComplexity = 0x01
-	}
-	return deviceInfoPage(
-		encodeTLV(0x11, []byte{0x00, 0x00, 0x00, 0x00}),                     // free-form data
-		encodeTLV(0x12, []byte{0x00}),                                       // HID initialization delay
-		encodeTLV(0x13, []byte(rc.partNumber)),                              // part number
-		encodeTLV(0x14, binary.BigEndian.AppendUint16(nil, rc.fipsCapable)), // FIPS-capable applications
-		encodeTLV(0x15, []byte{0x00, 0x00}),                                 // FIPS-approved applications
-		encodeTLV(0x16, []byte{pinComplexity}),                              // PIN complexity
-		encodeTLV(0x17, []byte{0x00}),                                       // NFC restricted
-		encodeTLV(0x18, []byte{0x00, 0x00}),                                 // reset-blocked applications
-	)
 }
 
 // prereleaseDeviceInfo returns a page of management device info for

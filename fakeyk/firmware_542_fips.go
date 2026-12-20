@@ -1,8 +1,8 @@
 package fakeyk
 
-// Firmware542FIPS models a YubiKey 5C Nano FIPS with OTP and OATH enabled.
-// OpenPGP is neither supported nor enabled over USB (READ CONFIG masks 0237
-// and 0233), and neither YubiHSM Auth nor FIDO answers SELECT over CCID.
+// Firmware542FIPS models a YubiKey 5C Nano FIPS with OTP enabled. OpenPGP is
+// neither supported nor enabled over USB (READ CONFIG masks 0237 and 0233),
+// so SELECT OpenPGP fails with SW 6A82.
 // Every field follows hardware measurements: the redacted report
 // testdata/hardware/5.4.2-fips.json records the status words, response
 // lengths, and derived facts of all 121 probes. Values that it records only
@@ -70,12 +70,5 @@ var Firmware542FIPS = &Firmware{
 	resetPreconditions:    featureSupported,
 	oneWayMgmtAuth:        featureSupported,
 	openpgp:               featureUnsupported,
-	hsmauth:               featureUnsupported,
-	oath:                  featureSupported,
-	fido:                  featureUnsupported,
-	readConfig: &readConfigProfile{
-		paged:        false,
-		usbSupported: 0x0237,
-		usbEnabled:   0x0233,
-	},
+	readConfig:            readConfigSinglePage,
 }

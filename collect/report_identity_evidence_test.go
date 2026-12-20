@@ -35,21 +35,25 @@ func TestReadConfigEvidence(t *testing.T) {
 	const id = "A.read_config"
 	project := func(obs ...Observation) map[string]any {
 		// Summary facts from a checkpoint never stand in for the transcript.
-		r.Probes[id] = ProbeResult{Status: "ok", Observations: obs, Facts: map[string]any{"page_0.usb_enabled": "03", "page_0.fips": true, "page_0.pin_complexity": false}}
+		r.Probes[id] = ProbeResult{Status: "ok", Observations: obs, Facts: map[string]any{"page_0.more_data": "01", "page_0.fips": true, "page_0.pin_complexity": false}}
 		return RedactReport(r).Probes[id].Facts
 	}
 	facts := project(selectMgmt, page0, more)
-	for name, want := range map[string]any{"auto_eject_timeout_seconds": 258, "challenge_response_timeout_seconds": 15,
-		"iap_detection_code": 0, "pin_complexity": true, "nfc_restricted": false, "fps_version": "1.2.3", "stm_version": "0.0.0"} {
-		if got := facts["page_0."+name]; got != want {
-			t.Errorf("%s = %v, want %v", name, got, want)
+	if got := facts["page_0.pin_complexity"]; got != true {
+		t.Errorf("pin_complexity = %v, want true", got)
+	}
+	// The timeouts, IAP detection, NFC restriction, and sensor versions are
+	// per-unit or non-PIV fields, visible only in the TLV inventory.
+	for _, name := range []string{"auto_eject_timeout_seconds", "challenge_response_timeout_seconds", "iap_detection_code", "nfc_restricted", "fps_version", "stm_version"} {
+		if got, ok := facts["page_0."+name]; ok {
+			t.Errorf("published non-PIV fact %s = %v", name, got)
 		}
 	}
 	encoded, _ := reportJSON(facts)
 	if strings.Contains(string(encoded), private) || strings.Contains(string(encoded), hex.EncodeToString([]byte(private))) || facts["page_0.tlvs"] == nil {
 		t.Fatal("lost tag shape or exposed its payload")
 	}
-	if facts["page_0.usb_enabled"] != nil || facts["page_0.fips"] != nil {
+	if facts["page_0.more_data"] != nil || facts["page_0.fips"] != nil {
 		t.Fatalf("published stale facts absent from the transcript: %v", facts)
 	}
 	with := func(o Observation, change func(*Observation)) Observation { change(&o); return o }
@@ -73,15 +77,22 @@ func TestReadConfigEvidence(t *testing.T) {
 			t.Errorf("%s: published an ambiguous, partial or stale measurement: %v", scenario, got)
 		}
 	}
-	// Unknown widths / code points remain visible only in the TLV inventory.
-	for _, tag := range []string{"06", "07", "0f", "16", "17", "20", "21", "02", "13"} {
-		if k, _ := idConfigMeasurement(idTLV{tag: tag, value: []byte(private)}); k != "" {
-			t.Errorf("tag %s copied private data", tag)
-		}
-	}
-	for _, tag := range []string{"0f", "16", "17"} {
-		if k, _ := idConfigMeasurement(idTLV{tag: tag, value: []byte{7}}); k != "" {
-			t.Errorf("tag %s treated an unknown code as a boolean", tag)
+	// Serials, unknown widths or code points, and per-unit or non-PIV fields
+	// (with values measured on hardware) remain visible only in the TLV
+	// inventory.
+	for _, f := range []idTLV{
+		{tag: "02", value: []byte(private)}, {tag: "13", value: []byte(private)},
+		{tag: "16", value: []byte(private)}, {tag: "16", value: []byte{7}},
+		{tag: "01", value: []byte{0x03, 0x3f}}, {tag: "03", value: []byte{0x03, 0x1e}},
+		{tag: "06", value: []byte{0, 0}}, {tag: "07", value: []byte{0x0f}}, {tag: "08", value: []byte{0}},
+		{tag: "0a", value: []byte{0}}, {tag: "0d", value: []byte{0x02, 0x3f}}, {tag: "0e", value: []byte{0x02, 0x02}},
+		{tag: "0f", value: []byte{0}}, {tag: "14", value: []byte{0x00, 0x1f}}, {tag: "17", value: []byte{0}},
+		{tag: "20", value: []byte{0, 0, 0}}, {tag: "21", value: []byte{0, 0, 0}},
+	} {
+		s := &Session{result: ProbeResult{Facts: map[string]any{}}}
+		idConfigField(s, "page_0", f)
+		if len(s.result.Facts) != 0 {
+			t.Errorf("tag %s = %x became facts %v", f.tag, f.value, s.result.Facts)
 		}
 	}
 }
@@ -136,19 +147,24 @@ func TestRedactedInputRevalidatesConfigAndTouch(t *testing.T) {
 	r := newTestReport()
 	r.Redacted = true
 	const secret = "identifying input"
+	// Well-formed non-PIV config facts of older collectors are dropped too.
 	r.Probes["A.read_config"] = ProbeResult{Facts: map[string]any{
-		"page_0.pin_complexity": secret, "page_1.nfc_restricted": "false", "page_2.iap_detection_code": 2,
-		"page_3.stm_version": "1.2.256", "page_0.fps_version": "01.2.3", "page_0.auto_eject_timeout_seconds": 65536,
-		"page_4.fps_version": "1.2.3", "page_0.challenge_response_timeout_seconds": 256, "page_1.pin_complexity": false,
+		"page_0.pin_complexity": secret, "page_4.pin_complexity": true, "page_1.pin_complexity": false,
+		"page_0.usb_supported": "033f", "page_0.usb_enabled": "031e", "page_0.nfc_supported": "023f", "page_0.nfc_enabled": "0202",
+		"page_0.device_flags": "00", "page_0.config_lock_flag": 0, "page_0.auto_eject_timeout_seconds": 0,
+		"page_0.challenge_response_timeout_seconds": 15, "page_0.iap_detection_code": 0, "page_0.fps_version": "0.0.0",
+		"page_0.stm_version": "0.0.0", "page_1.fips_capable": "001f", "page_1.nfc_restricted": false,
 	}}
+	// A config fact is bound to A.read_config, whatever its form elsewhere.
 	r.Probes["F.touch_cached"] = ProbeResult{Facts: map[string]any{
-		"signatures_verified": 4, "cache_wait_seconds": 99, "physical_touches": true, "requested_touch_policy": "always", "touch_required": secret,
+		"signatures_verified": 4, "cache_wait_seconds": 99, "physical_touches": "unknown", "requested_touch_policy": "always", "touch_required": secret,
+		"page_1.pin_complexity": true,
 	}, Volatile: map[string]any{"signature_duration_ms": []int{1, 99999, 100000}}}
 	p := RedactReport(r)
 	if got := p.Probes["A.read_config"].Facts; !reflect.DeepEqual(got, map[string]any{"page_1.pin_complexity": false}) {
 		t.Error(got)
 	}
-	if got := p.Probes["F.touch_cached"].Facts; !reflect.DeepEqual(got, map[string]any{"physical_touches": "unknown"}) {
+	if got := p.Probes["F.touch_cached"].Facts; len(got) != 0 {
 		t.Error(got)
 	}
 }
@@ -176,7 +192,7 @@ func TestSchemaV1EvidenceBackfill(t *testing.T) {
 		expected := publicFacts(live.Facts)
 		addPublicEvidence(id, live, false, expected)
 		p.Facts = maps.Clone(p.Facts)
-		for _, name := range []string{"slot_9a.attestation", "requested_touch_policy", "physical_touches", "extensions", "signatures_verified"} {
+		for _, name := range []string{"slot_9a.attestation", "requested_touch_policy", "extensions", "signatures_verified"} {
 			delete(p.Facts, name)
 		}
 		r.Probes[id] = p
@@ -215,7 +231,7 @@ func TestSchemaV1EvidenceBackfill(t *testing.T) {
 	}
 	for i, id := range ids[2:] {
 		got := p.Probes[id].Facts
-		if got["requested_touch_policy"] != []string{"always", "cached"}[i] || got["signatures_verified"] != 2+i || got["physical_touches"] != "unknown" || got["touch_required"] != nil {
+		if got["requested_touch_policy"] != []string{"always", "cached"}[i] || got["signatures_verified"] != 2+i || got["touch_required"] != nil {
 			t.Errorf("%s: %v", id, got)
 		}
 	}
@@ -264,7 +280,7 @@ func TestSchemaV1EvidenceBackfill(t *testing.T) {
 			testReport.Probes[probeID] = result
 			got := RedactReport(testReport).Probes[probeID].Facts
 			if scenario == "unverified signature" {
-				if got[key] != 2 || got["physical_touches"] != "unknown" {
+				if got[key] != 2 {
 					t.Error(got)
 				}
 			} else if got[key] != nil {

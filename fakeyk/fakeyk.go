@@ -196,10 +196,9 @@ type Firmware struct {
 	// encrypted with the management key>} authenticates with an empty 9000.
 	oneWayMgmtAuth feature
 
-	// openpgp, hsmauth, oath, and fido describe whether SELECT of the
-	// OpenPGP, YubiHSM Auth, OATH, and FIDO applications succeeds; an
-	// unsupported application returns SW 6A82.
-	openpgp, hsmauth, oath, fido feature
+	// openpgp describes whether SELECT of the OpenPGP application succeeds;
+	// an unsupported application returns SW 6A82.
+	openpgp feature
 
 	// attestSubject and attestIssuer are the subject and issuer common names
 	// of the device attestation certificate (5FFF01), defaulting to
@@ -223,9 +222,9 @@ type Firmware struct {
 	// emits. Hardware 5.7.4 FIPS omits them, giving a 775-byte certificate.
 	attestOmitSigAlgNull bool
 
-	// readConfig describes the management application's device information
-	// (READ CONFIG), or nil if unmodeled.
-	readConfig *readConfigProfile
+	// readConfig is the layout of the management application's device
+	// information (READ CONFIG).
+	readConfig readConfigLayout
 }
 
 // feature describes a firmware capability whose absence matters: hardware
@@ -250,25 +249,29 @@ const (
 	featureSupported
 )
 
-// readConfigProfile is the measured management application device
-// information (READ CONFIG) that does not follow from other Firmware fields.
-// The serial number (tag 02) comes from the Card; the form factor (tag 04,
-// formFactor), version (tag 05), and PIN complexity flag (tag 16,
-// pinComplexity) come from the Firmware.
-type readConfigProfile struct {
-	// paged selects the layout of a YubiKey 5.7.4: pages 0 and 1 (page 0 ends
-	// with tag 10 = 01), with pages 2 and 3 empty. Otherwise, as on a YubiKey
-	// 5.2.4 or 5.4.3, pages 0 to 3 all return the same single page, which
-	// ends with tags 0a and 0f and has none of the page 1 tags (11 to 18).
-	paged bool
+// readConfigLayout is the measured page layout of the management
+// application's device information (READ CONFIG). The fake sends only the
+// fields that matter to PIV, which follow from the Card and other Firmware
+// fields: the serial number (tag 02), form factor (tag 04, formFactor),
+// version (tag 05), and, on paged firmware, the FIPS-approved applications
+// (tag 15), PIN complexity flag (tag 16, pinComplexity), and reset-blocked
+// applications (tag 18). Hardware also sends per-unit and non-PIV fields,
+// such as the USB and NFC application masks, timeouts, and part number,
+// which the fake omits.
+type readConfigLayout uint8
 
-	usbSupported uint16 // tag 01
-	usbEnabled   uint16 // tag 03
-	nfcSupported uint16 // tag 0d, single page only; 0 omits tags 0d and 0e
-	nfcEnabled   uint16 // tag 0e, single page only
-	partNumber   string // tag 13, paged only
-	fipsCapable  uint16 // tag 14, paged only
-}
+const (
+	// readConfigUnmodeled means READ CONFIG fails with ErrNotModeled. It is
+	// the zero value, so profiles fail closed unless they declare a layout.
+	readConfigUnmodeled readConfigLayout = iota
+	// readConfigSinglePage is the layout of a YubiKey 5.2.4 or 5.4: pages 0
+	// to 3 all return the same single page, which announces no more pages
+	// (no tag 10) and has none of the page 1 tags (11 to 18).
+	readConfigSinglePage
+	// readConfigPaged is the layout of a YubiKey 5.7.4: pages 0 and 1, where
+	// page 0 ends with tag 10 = 01, then empty pages 2 and 3.
+	readConfigPaged
+)
 
 // Supported firmware profiles.
 var (

@@ -42,7 +42,6 @@ func lifeSignature(c lifeCard, alg, pin, touch byte) error {
 	}
 	if touch == pivtest.TouchPolicyAlways {
 		c.Fact("requested_touch_policy", "always")
-		c.Fact("physical_touches", "unknown")
 	}
 	for i := 1; i <= 2; i++ {
 		msg := []byte(fmt.Sprintf("PIV synthetic signature fixture %d", i))

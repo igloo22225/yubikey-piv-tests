@@ -61,8 +61,6 @@ func TestStorageProbesThroughGuard(t *testing.T) {
 				check("G.capacity", "payload_lower_bound_bytes", 16*3000+last)
 				check("H.transaction", "pin_verified_after_end", true)
 				check("H.share_modes", "exclusive_with_exclusive_pcsc_code", smartcard.SCardESharingViolation)
-				check("H.share_modes", "shared_with_exclusive_outcome", "guard_rejected")
-				check("H.share_modes", "shared_with_exclusive_note", "not measured: local guard")
 				check("H.share_modes", "primary_still_usable", true)
 			})
 		}

@@ -2,7 +2,6 @@ package collect
 
 import (
 	"bytes"
-	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -37,9 +36,6 @@ func identityProbes() []Probe {
 		{"management", pivtest.AIDManagement, 4, 0},
 		{"otp", pivtest.AIDOTP[:7], 4, 0},
 		{"openpgp", pivtest.AIDOpenPGP, 4, 0},
-		{"oath", []byte{0xa0, 0, 0, 5, 0x27, 0x21, 1}, 4, 0},
-		{"fido", []byte{0xa0, 0, 0, 6, 0x47, 0x2f, 0, 1}, 4, 0},
-		{"hsmauth", []byte{0xa0, 0, 0, 5, 0x27, 0x21, 7, 1}, 4, 0},
 		{"absent", []byte{0xa0, 0, 0, 3, 9}, 4, 0},
 		{"piv_fcp", pivtest.AIDPIV, 4, 4},
 		{"piv_invalid_p1", pivtest.AIDPIV, 0x7f, 0},
@@ -228,48 +224,13 @@ func idConfigPage(data []byte) ([]idTLV, error) {
 	return fields, nil
 }
 
-// Tag assignments and widths follow yubikit.management (DeviceInfo.parse,
-// DeviceConfig.get_bytes). IAP detection has a tag assignment but no decoded
-// enum there; retain only its observed 0/1 code without assigning a meaning.
-func idConfigMeasurement(f idTLV) (string, any) {
-	v := f.value
-	switch f.tag {
-	case "06":
-		if len(v) == 2 {
-			return "auto_eject_timeout_seconds", binary.BigEndian.Uint16(v)
-		}
-	case "07":
-		if len(v) == 1 {
-			return "challenge_response_timeout_seconds", v[0]
-		}
-	case "0f", "16", "17":
-		if len(v) == 1 && v[0] <= 1 {
-			switch f.tag {
-			case "0f":
-				return "iap_detection_code", v[0]
-			case "16":
-				return "pin_complexity", v[0] == 1
-			case "17":
-				return "nfc_restricted", v[0] == 1
-			}
-		}
-	case "20", "21":
-		if len(v) == 3 {
-			if f.tag == "20" {
-				return "fps_version", idVersionString(v)
-			}
-			return "stm_version", idVersionString(v)
-		}
-	}
-	return "", nil
-}
-
+// idConfigField records the facts of a device information field that matter
+// to PIV. Tag assignments and widths follow yubikit.management
+// (DeviceInfo.parse). Other fields, such as the per-unit or non-PIV
+// application masks, timeouts, and part number, remain visible only by tag
+// and length in the page's TLV inventory.
 func idConfigField(s *Session, step string, f idTLV) {
 	v := f.value
-	if name, value := idConfigMeasurement(f); name != "" {
-		s.Fact(step+"."+name, value)
-		return
-	}
 	if name, ok := idConfigMasks[f.tag]; ok {
 		s.Fact(step+"."+name, hex.EncodeToString(v))
 		return
@@ -284,9 +245,9 @@ func idConfigField(s *Session, step string, f idTLV) {
 		if len(v) == 3 {
 			s.Fact(step+".version", idVersionString(v))
 		}
-	case "0a":
-		if len(v) == 1 {
-			s.Fact(step+".config_lock_flag", v[0])
+	case "16":
+		if len(v) == 1 && v[0] <= 1 {
+			s.Fact(step+".pin_complexity", v[0] == 1)
 		}
 	case "19":
 		fields, err := idParseTLVs(v)
@@ -334,10 +295,9 @@ func idConfigField(s *Session, step string, f idTLV) {
 	}
 }
 
-// Only these known device configuration fields are copied into stable facts.
-// Retain the tag and length (but not the value) for serials and unknown tags.
+// Only these known device configuration fields are copied into stable facts,
+// in hex. Retain the tag and length (but not the value) for serials and other
+// tags.
 var idConfigMasks = map[string]string{
-	"01": "usb_supported", "03": "usb_enabled", "08": "device_flags",
-	"0d": "nfc_supported", "0e": "nfc_enabled", "10": "more_data",
-	"14": "fips_capable", "15": "fips_approved", "18": "reset_blocked",
+	"10": "more_data", "15": "fips_approved", "18": "reset_blocked",
 }

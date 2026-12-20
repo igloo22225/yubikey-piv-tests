@@ -77,31 +77,29 @@ func storageTransaction(s *Session) {
 func storageShareModes(s *Session) {
 	// No transaction is active during Connect. Close only the extra handle
 	// if permitted; never reset the card or close the runner-owned connection.
-	for _, tc := range []struct {
-		step string
-		mode smartcard.ShareMode
-	}{{"exclusive_with_exclusive", smartcard.Exclusive}, {"shared_with_exclusive", smartcard.Shared}} {
-		peer, err := s.Backend.Connect(s.Reader, tc.mode)
-		if err != nil {
-			storageRecordError(s, tc.step, err)
-			var pcsc smartcard.PCSCErr
-			switch {
-			case errors.Is(err, ErrGuardRejected):
-				s.Fact(tc.step+"_outcome", "guard_rejected")
-				s.Fact(tc.step+"_note", "not measured: local guard")
-			case errors.As(err, &pcsc):
-				s.Fact(tc.step+"_outcome", "pcsc_error")
-			default:
-				s.Fact(tc.step+"_outcome", "refused_without_pcsc_code")
-				s.Fail(tc.step + ": " + err.Error())
-			}
-			continue
+	// The collector's own guard refuses any shared connection before PC/SC,
+	// so only a second exclusive connection measures the stack.
+	const step = "exclusive_with_exclusive"
+	peer, err := s.Backend.Connect(s.Reader, smartcard.Exclusive)
+	if err != nil {
+		storageRecordError(s, step, err)
+		var pcsc smartcard.PCSCErr
+		switch {
+		case errors.Is(err, ErrGuardRejected):
+			s.Fact(step+"_outcome", "guard_rejected")
+			s.Fact(step+"_note", "not measured: local guard")
+		case errors.As(err, &pcsc):
+			s.Fact(step+"_outcome", "pcsc_error")
+		default:
+			s.Fact(step+"_outcome", "refused_without_pcsc_code")
+			s.Fail(step + ": " + err.Error())
 		}
-		s.Fact(tc.step+"_outcome", "connected")
-		if storageFailed(s, tc.step+"_close", peer.Close(smartcard.LeaveCard)) {
+	} else {
+		s.Fact(step+"_outcome", "connected")
+		if storageFailed(s, step+"_close", peer.Close(smartcard.LeaveCard)) {
 			return
 		}
-		s.Fail(tc.step + ": second connection accepted while holding exclusive access")
+		s.Fail(step + ": second connection accepted while holding exclusive access")
 	}
 	if _, ok := storageVersion(s, "version_after_peer_attempts"); ok {
 		s.Fact("primary_still_usable", true)

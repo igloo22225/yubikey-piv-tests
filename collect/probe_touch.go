@@ -22,7 +22,6 @@ func lifeCachedTouch(c lifeCard) error {
 		return err
 	}
 	c.Fact("requested_touch_policy", "cached")
-	c.Fact("physical_touches", "unknown")
 	if err := c.at("verify_pin").VerifyPIN(lifePIN); err != nil {
 		return err
 	}

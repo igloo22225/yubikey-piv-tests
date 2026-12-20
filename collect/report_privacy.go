@@ -204,7 +204,7 @@ func publicFact(key string, v any) any {
 	}
 	if publicPage.MatchString(base) {
 		switch suffix {
-		case "form_factor", "config_lock_flag":
+		case "form_factor":
 			return smallNumber(v, 0, 255)
 		case "fips", "empty_unadvertised":
 			b, ok := v.(bool)
@@ -219,7 +219,7 @@ func publicFact(key string, v any) any {
 				return hexField(v, 4, 4)
 			}
 			return hexField(v, 1, 2)
-		case "usb_supported", "usb_enabled", "nfc_supported", "nfc_enabled", "fips_capable", "fips_approved", "device_flags", "more_data", "reset_blocked", "release_type":
+		case "fips_approved", "more_data", "reset_blocked", "release_type":
 			return hexField(v, 1, 2)
 		case "tlvs", "qualifier_tlvs":
 			return publicList(v, publicTLV)
@@ -308,15 +308,15 @@ func publicFact(key string, v any) any {
 		if b, ok := v.(bool); ok {
 			return b
 		}
-	case "exclusive_with_exclusive_outcome", "shared_with_exclusive_outcome":
+	case "exclusive_with_exclusive_outcome":
 		return publicEnum(s, "refused_without_pcsc_code", "pcsc_error", "guard_rejected", "connected")
-	case "exclusive_with_exclusive_pcsc_name", "shared_with_exclusive_pcsc_name":
+	case "exclusive_with_exclusive_pcsc_name":
 		for _, name := range pcscNames {
 			if s == name {
 				return name
 			}
 		}
-	case "exclusive_with_exclusive_pcsc_code", "shared_with_exclusive_pcsc_code":
+	case "exclusive_with_exclusive_pcsc_code":
 		if n, ok := v.(json.Number); ok {
 			i, err := n.Int64()
 			if err == nil && pcscNumber(uint64(i)) {

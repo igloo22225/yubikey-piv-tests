@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -93,16 +92,15 @@ func addPublicEvidence(id string, p ProbeResult, redacted bool, out map[string]a
 			out["extensions"] = ext
 		}
 	case "A.read_config":
+		// Only this probe's PIN complexity flag is published; publicFact
+		// projects its other page facts.
 		for name, value := range facts {
 			page, field, _ := strings.Cut(name, ".")
-			if publicPage.MatchString(page) {
-				if clean := publicConfigMeasurement(field, value); clean != nil {
-					out[name] = clean
-				}
+			if b, ok := value.(bool); ok && field == "pin_complexity" && publicPage.MatchString(page) {
+				out[name] = b
 			}
 		}
 	case "F.touch_always", "F.touch_cached":
-		out["physical_touches"] = "unknown" // PC/SC records no physical-touch events.
 		policy, limit := "always", 2
 		if id == "F.touch_cached" {
 			policy, limit = "cached", 3
@@ -193,36 +191,4 @@ func publicSlotCertificate(v any, step string) any {
 		out["extensions"] = ext
 	}
 	return out
-}
-
-func publicConfigMeasurement(field string, value any) any {
-	switch field {
-	case "auto_eject_timeout_seconds":
-		return smallNumber(normalizedFact(value), 0, 65535)
-	case "challenge_response_timeout_seconds":
-		return smallNumber(normalizedFact(value), 0, 255)
-	case "iap_detection_code":
-		return smallNumber(normalizedFact(value), 0, 1)
-	case "pin_complexity", "nfc_restricted":
-		if b, ok := value.(bool); ok {
-			return b
-		}
-	case "fps_version", "stm_version":
-		s, _ := value.(string)
-		if len(s) > len("255.255.255") {
-			return nil
-		}
-		parts := strings.Split(s, ".")
-		if len(parts) != 3 {
-			return nil
-		}
-		for _, part := range parts {
-			n, err := strconv.ParseUint(part, 10, 8)
-			if err != nil || strconv.FormatUint(n, 10) != part {
-				return nil
-			}
-		}
-		return s
-	}
-	return nil
 }

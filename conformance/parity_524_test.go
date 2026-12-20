@@ -23,9 +23,6 @@ func TestHardwareReportParity524(t *testing.T) {
 			"C.fips_factory_credentials": "skipped on non-FIPS keys: it tests the factory-credential gate of FIPS firmware",
 			"H.idle_lifecycle":           parityIdleLifecycle,
 		},
-		// The measured key had an OATH password set, so SELECT OATH answered
-		// 28 bytes rather than the 15 of a key without one.
-		oathSelectIgnoreLen: true,
 	})
 }
 
@@ -80,32 +77,22 @@ func TestFirmware524Specifics(t *testing.T) {
 		}
 	})
 
-	// A.read_config: pages 0 to 3 are the same 47-byte page, with the NFC
-	// applications (tags 0D and 0E) and no more-data tag (10). Later pages
-	// were not measured.
+	// A.read_config: pages 0 to 3 are the same page, with no more-data tag
+	// (10). Later pages were not measured.
 	t.Run("ReadConfig", func(t *testing.T) {
 		yk := open(t)
 		if _, err := yk.SelectManagement(); err != nil {
 			t.Fatal(err)
 		}
 		tlvs := slices.Concat(
-			pivtest.EncodeTLV(0x01, []byte{0x02, 0x3f}),                         // USB applications supported
-			pivtest.EncodeTLV(0x03, []byte{0x02, 0x3b}),                         // USB applications enabled
 			pivtest.EncodeTLV(0x02, binary.BigEndian.AppendUint32(nil, serial)), // serial number
 			pivtest.EncodeTLV(0x04, []byte{0x01}),                               // form factor: USB-A keychain
 			pivtest.EncodeTLV(0x05, []byte{0x05, 0x02, 0x04}),                   // firmware version
-			pivtest.EncodeTLV(0x06, []byte{0x00, 0x00}),                         // auto-eject timeout
-			pivtest.EncodeTLV(0x07, []byte{0x0f}),                               // challenge-response timeout
-			pivtest.EncodeTLV(0x08, []byte{0x00}),                               // device flags
-			pivtest.EncodeTLV(0x0d, []byte{0x02, 0x3f}),                         // NFC applications supported
-			pivtest.EncodeTLV(0x0e, []byte{0x02, 0x02}),                         // NFC applications enabled
-			pivtest.EncodeTLV(0x0a, []byte{0x00}),                               // configuration lock
-			pivtest.EncodeTLV(0x0f, []byte{0x00}),                               // IAP detection
 		)
 		want := append([]byte{byte(len(tlvs))}, tlvs...)
 		for page := byte(0); page <= 3; page++ {
-			if data, sw, err := yk.ReadConfig(page); err != nil || sw != pivtest.SWOK || len(data) != 47 || !bytes.Equal(data, want) {
-				t.Errorf("READ CONFIG page %d = %x, SW %04x, %v, want 47 bytes %x, SW 9000", page, data, sw, err, want)
+			if data, sw, err := yk.ReadConfig(page); err != nil || sw != pivtest.SWOK || !bytes.Equal(data, want) {
+				t.Errorf("READ CONFIG page %d = %x, SW %04x, %v, want %x, SW 9000", page, data, sw, err, want)
 			}
 		}
 		if data, sw, err := yk.ReadConfig(4); !errors.Is(err, fakeyk.ErrNotModeled) {

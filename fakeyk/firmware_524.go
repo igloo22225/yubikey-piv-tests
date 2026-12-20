@@ -63,14 +63,5 @@ var Firmware524 = &Firmware{
 	resetPreconditions:    featureSupported,
 	oneWayMgmtAuth:        featureSupported,
 	openpgp:               featureSupported,
-	hsmauth:               featureUnsupported,
-	oath:                  featureSupported,
-	fido:                  featureUnsupported,
-	readConfig: &readConfigProfile{
-		paged:        false,
-		usbSupported: 0x023f,
-		usbEnabled:   0x023b,
-		nfcSupported: 0x023f,
-		nfcEnabled:   0x0202,
-	},
+	readConfig:            readConfigSinglePage,
 }

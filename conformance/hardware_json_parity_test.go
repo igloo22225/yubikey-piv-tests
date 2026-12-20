@@ -81,11 +81,18 @@ type hardwareParitySpec struct {
 	// explicitlyExcluded maps the probes that no parity check compares to
 	// the reason why.
 	explicitlyExcluded map[string]string
-	// oathSelectIgnoreLen skips exact response-length comparison on
-	// A.select.oath when the physical key had a pre-existing non-PIV OATH
-	// password (28 B vs factory 15 B); SW 9000 is still checked.
-	oathSelectIgnoreLen bool
 }
+
+// parityRetired maps the probes that earlier collectors ran, and that
+// reports may still hold, to why no parity check compares them.
+var parityRetired = map[string]string{
+	"A.select.oath":    parityNonPIVSelect,
+	"A.select.fido":    parityNonPIVSelect,
+	"A.select.hsmauth": parityNonPIVSelect,
+}
+
+const parityNonPIVSelect = "selects a non-PIV application, which fakeyk does not model; its response depends on " +
+	"per-unit configuration such as an OATH access key"
 
 // runHardwareReportParity replays the probes of a redacted hardware report
 // (testdata/hardware, collected by cmd/piv-collect) on new fake cards of the
@@ -301,11 +308,14 @@ func (p parity) probe(t *testing.T, id string) hwProbe {
 }
 
 // checkCoverage checks that the parity checks compared every probe of the
-// report, except the explicitly excluded ones.
+// report, except the explicitly excluded and the retired ones.
 func (p parity) checkCoverage(t *testing.T) {
 	excluded := p.explicitlyExcluded
 	for _, id := range slices.Sorted(maps.Keys(p.report.Probes)) {
 		reason, isExcluded := excluded[id]
+		if retired, isRetired := parityRetired[id]; isRetired {
+			reason, isExcluded = retired, true
+		}
 		switch {
 		case isExcluded && p.covered[id]:
 			t.Errorf("probe %s is compared, but explicitly excluded: %s", id, reason)
@@ -786,9 +796,6 @@ func parityTranscripts(t *testing.T, p parity) {
 		{"management", 0x04, 0x00, pivtest.AIDManagement},
 		{"otp", 0x04, 0x00, pivtest.AIDOTP[:7]},
 		{"openpgp", 0x04, 0x00, pivtest.AIDOpenPGP},
-		{"oath", 0x04, 0x00, pivtest.AIDOATH},
-		{"fido", 0x04, 0x00, pivtest.AIDFIDO},
-		{"hsmauth", 0x04, 0x00, pivtest.AIDHSMAUTH},
 		{"absent", 0x04, 0x00, []byte{0xa0, 0x00, 0x00, 0x03, 0x09}},
 		{"piv_fcp", 0x04, 0x04, pivtest.AIDPIV},
 		{"piv_invalid_p1", 0x7f, 0x00, pivtest.AIDPIV},
@@ -854,8 +861,7 @@ func parityTranscripts(t *testing.T, p parity) {
 		t.Run(s.probe, func(t *testing.T) {
 			yk := p.open(t)
 			for _, st := range s.steps {
-				lengths := !(p.oathSelectIgnoreLen && s.probe == "A.select.oath" && st.name == "select")
-				p.replayRaw(t, yk, s.probe, st.name, st.cmd, lengths)
+				p.checkReplay(t, yk, s.probe, st.name, st.cmd)
 			}
 		})
 	}
@@ -905,86 +911,100 @@ func parityVersion(t *testing.T, p parity) {
 func parityVersionString(v []byte) string { return fmt.Sprintf("%d.%d.%d", v[0], v[1], v[2]) }
 
 // parityReadConfig checks the management application's device information
-// (A.read_config), and every fact the collector derives from it, whether
-// firmware advertises more pages with tag 10 (5.7.4: pages 0 and 1, then
-// empty ones) or answers every page with the same one (5.2.4 and 5.4).
+// (A.read_config), whether firmware advertises more pages with tag 10
+// (5.7.4: pages 0 and 1, then empty ones) or answers every page with the
+// same one (5.2.4 and 5.4). The fake sends only the fields that matter to
+// PIV (parityConfigTags), so a page with data is compared by status word, its
+// fields with the hardware's fields of those tags, in order, and the facts
+// the collector derives from them with the hardware's (parityConfigFactNames).
 func parityReadConfig(t *testing.T, p parity) {
 	const probe = "A.read_config"
 	yk := p.open(t)
 	p.checkReplay(t, yk, probe, "select_management", shortAPDU(pivtest.InsSelect, 0x04, 0x00, pivtest.AIDManagement))
+	hwFacts := p.probe(t, probe).Facts
 	advertised := byte(0)
 	for page := byte(0); page < 4; page++ {
 		step := fmt.Sprintf("page_%d", page)
-		data, sw := p.checkReplay(t, yk, probe, step, shortAPDU(pivtest.InsReadConfig, page, 0x00, nil))
+		// An empty page is compared exactly, including its length.
+		_, empty := hwFacts[step+".empty_unadvertised"]
+		data, sw := p.replayRaw(t, yk, probe, step, shortAPDU(pivtest.InsReadConfig, page, 0x00, nil), empty)
 		if sw != pivtest.SWOK {
 			break
 		}
-		facts := make(map[string]any)
-		switch {
-		case len(data) == 0 && page > advertised:
-			facts[step+".empty_unadvertised"] = true
-		case len(data) == 0 || int(data[0]) != len(data)-1:
+		if len(data) == 0 && page > advertised {
+			p.checkFact(t, probe, step+".empty_unadvertised", true)
+			continue
+		}
+		if len(data) == 0 || int(data[0]) != len(data)-1 {
 			t.Errorf("READ CONFIG page %d = %x, want a length-prefixed page", page, data)
 			continue
-		default:
-			tlvs, err := pivtest.ParseTLVs(data[1:])
-			if err != nil {
-				t.Fatalf("READ CONFIG page %d = %x: %v", page, data, err)
+		}
+		tlvs, err := pivtest.ParseTLVs(data[1:])
+		if err != nil {
+			t.Fatalf("READ CONFIG page %d = %x: %v", page, data, err)
+		}
+		var hwTLVs []hwTLV
+		p.fact(t, probe, step+".tlvs", &hwTLVs)
+		want := slices.DeleteFunc(hwTLVs, func(s hwTLV) bool { return !slices.Contains(parityConfigTags, s.Tag) })
+		if got := parityTLVShapes(t, data[1:]); !slices.Equal(got, want) {
+			t.Errorf("%s %s: the fake sent fields %+v, hardware %+v", probe, step, got, want)
+		}
+		facts := make(map[string]any)
+		for _, tlv := range tlvs {
+			f := parityConfigFacts(step, tlv)
+			if f == nil && tlv.Tag != 0x02 { // the serial number is no fact
+				t.Errorf("%s %s: field %02x = %x gives no fact", probe, step, tlv.Tag, tlv.Value)
 			}
-			facts[step+".tlvs"] = parityTLVShapes(t, data[1:])
-			for _, tlv := range tlvs {
-				maps.Copy(facts, parityConfigFacts(step, tlv))
-				if tlv.Tag == 0x10 && len(tlv.Value) == 1 {
-					advertised = max(advertised, page+tlv.Value[0])
-				}
+			maps.Copy(facts, f)
+			if tlv.Tag == 0x10 && len(tlv.Value) == 1 {
+				advertised = max(advertised, page+tlv.Value[0])
 			}
 		}
-		p.checkFacts(t, probe, step+".", facts)
+		for _, name := range parityConfigFactNames {
+			key := step + "." + name
+			got, fake := facts[key]
+			_, hw := hwFacts[key]
+			switch {
+			case hw && !fake:
+				t.Errorf("%s %s: hardware reported %s, the fake nothing", probe, key, hwFacts[key])
+			case fake && !hw:
+				t.Errorf("%s %s: the fake reported %v, hardware nothing", probe, key, got)
+			case fake:
+				p.checkFact(t, probe, key, got)
+			}
+		}
 	}
 	p.checkReplay(t, yk, probe, "restore_piv", shortAPDU(pivtest.InsSelect, 0x04, 0x00, pivtest.AIDPIV))
 }
 
+// parityConfigTags are the device information fields that the fake sends:
+// the serial number, form factor, version, more data, FIPS-approved
+// applications, PIN complexity, and reset-blocked applications.
+var parityConfigTags = []string{"02", "04", "05", "10", "15", "16", "18"}
+
+// parityConfigFactNames are the facts that the collector derives from
+// parityConfigTags (see parityConfigFacts).
+var parityConfigFactNames = []string{"form_factor", "fips", "version", "more_data", "fips_approved", "pin_complexity", "reset_blocked"}
+
 // parityConfigMasks name the device information fields that reports record
 // in hex.
-var parityConfigMasks = map[uint]string{
-	0x01: "usb_supported", 0x03: "usb_enabled", 0x08: "device_flags",
-	0x0d: "nfc_supported", 0x0e: "nfc_enabled", 0x10: "more_data",
-	0x14: "fips_capable", 0x15: "fips_approved", 0x18: "reset_blocked",
-}
+var parityConfigMasks = map[uint]string{0x10: "more_data", 0x15: "fips_approved", 0x18: "reset_blocked"}
 
 // parityConfigFacts returns the facts that the collector derives from a
 // field of device information page step, following yubikit's DeviceInfo.
 func parityConfigFacts(step string, tlv pivtest.TLV) map[string]any {
 	v := tlv.Value
-	var name string
-	var value any
 	switch tag := tlv.Tag; {
-	case tag == 0x06 && len(v) == 2:
-		name, value = "auto_eject_timeout_seconds", binary.BigEndian.Uint16(v)
-	case tag == 0x07 && len(v) == 1:
-		name, value = "challenge_response_timeout_seconds", v[0]
-	case tag == 0x0f && len(v) == 1 && v[0] <= 1:
-		name, value = "iap_detection_code", v[0]
-	case tag == 0x16 && len(v) == 1 && v[0] <= 1:
-		name, value = "pin_complexity", v[0] == 1
-	case tag == 0x17 && len(v) == 1 && v[0] <= 1:
-		name, value = "nfc_restricted", v[0] == 1
-	case tag == 0x20 && len(v) == 3:
-		name, value = "fps_version", parityVersionString(v)
-	case tag == 0x21 && len(v) == 3:
-		name, value = "stm_version", parityVersionString(v)
-	case parityConfigMasks[tag] != "":
-		name, value = parityConfigMasks[tag], hex.EncodeToString(v)
 	case tag == 0x04 && len(v) == 1:
 		return map[string]any{step + ".form_factor": v[0] & 0x0f, step + ".fips": v[0]&0x80 != 0}
 	case tag == 0x05 && len(v) == 3:
-		name, value = "version", parityVersionString(v)
-	case tag == 0x0a && len(v) == 1:
-		name, value = "config_lock_flag", v[0]
-	default:
-		return nil
+		return map[string]any{step + ".version": parityVersionString(v)}
+	case tag == 0x16 && len(v) == 1 && v[0] <= 1:
+		return map[string]any{step + ".pin_complexity": v[0] == 1}
+	case parityConfigMasks[tag] != "":
+		return map[string]any{step + "." + parityConfigMasks[tag]: hex.EncodeToString(v)}
 	}
-	return map[string]any{step + "." + name: value}
+	return nil
 }
 
 // parityAttestationCertificate checks reads of the device attestation
@@ -1841,15 +1861,10 @@ func paritySlotObjects(t *testing.T, p parity) {
 // parityPolicies checks signatures of PIN-always and touch-always keys
 // (F.pin_always and F.touch_always), counting their touches, and the touch
 // cache (F.touch_cached). The collector records the touch policy it requested,
-// but cannot count physical touches (physical_touches is "unknown"), so the
-// fake's touch counts follow the policies rather than the reports.
+// but PC/SC cannot count physical touches, so the fake's touch counts follow
+// the policies rather than the reports.
 func parityPolicies(t *testing.T, p parity) {
 	const slot, alg = pivtest.SlotSignature, pivtest.AlgECCP256
-	touchFacts := func(t *testing.T, probe, policy string) {
-		t.Helper()
-		p.checkFact(t, probe, "requested_touch_policy", policy)
-		p.checkFact(t, probe, "physical_touches", "unknown")
-	}
 	for _, tc := range []struct {
 		probe                  string
 		pinPolicy, touchPolicy byte
@@ -1861,7 +1876,7 @@ func parityPolicies(t *testing.T, p parity) {
 	} {
 		t.Run(tc.probe, func(t *testing.T) {
 			if tc.requestedTouch != "" {
-				touchFacts(t, tc.probe, tc.requestedTouch)
+				p.checkFact(t, tc.probe, "requested_touch_policy", tc.requestedTouch)
 			}
 			tg := p.target(t)
 			yk := parityConnect(t, tg)
@@ -1879,7 +1894,7 @@ func parityPolicies(t *testing.T, p parity) {
 
 	t.Run("F.touch_cached", func(t *testing.T) {
 		const probe = "F.touch_cached"
-		touchFacts(t, probe, "cached")
+		p.checkFact(t, probe, "requested_touch_policy", "cached")
 		var wait int
 		p.fact(t, probe, "cache_wait_seconds", &wait)
 		tg := p.target(t)
@@ -2125,9 +2140,7 @@ func parityTransaction(t *testing.T, p parity) {
 }
 
 // parityShareModes checks that a second exclusive connection fails while one
-// is open, and that the first stays usable (H.share_modes). The collector's
-// own guard refused the shared connection attempt before it reached PC/SC
-// (outcome guard_rejected), so that attempt was not measured.
+// is open, and that the first stays usable (H.share_modes).
 func parityShareModes(t *testing.T, p parity) {
 	const probe = "H.share_modes"
 	tg := p.target(t)

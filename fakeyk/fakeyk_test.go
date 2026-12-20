@@ -325,7 +325,7 @@ func TestReselectFreshPINFailsClosed(t *testing.T) {
 	}
 }
 
-// TestSelectApplicationFeatures verifies SELECT of the OpenPGP, OATH, and OTP
+// TestSelectApplicationFeatures verifies SELECT of the OpenPGP and OTP
 // applications as declared by the firmware profile.
 func TestSelectApplicationFeatures(t *testing.T) {
 	noOpenPGP := *Firmware574
@@ -339,18 +339,6 @@ func TestSelectApplicationFeatures(t *testing.T) {
 	_, conn = connectCard(t, &unmodeledOpenPGP)
 	if resp, err := conn.Transmit(selectAID(aidOpenPGP)); !errors.Is(err, ErrNotModeled) {
 		t.Errorf("unmodeled OpenPGP: got % x, %v, want ErrNotModeled", resp, err)
-	}
-
-	oath := *Firmware574
-	oath.oath = featureSupported
-	_, conn = connectCard(t, &oath)
-	// Version (79 03 05 07 04) and an 8-byte device identifier (71 08).
-	if resp := transmitAll(t, conn, selectAID(aidOATH)); len(resp) != 15 ||
-		!bytes.HasPrefix(resp, []byte{0x79, 0x03, 0x05, 0x07, 0x04, 0x71, 0x08}) {
-		t.Errorf("SELECT OATH: got % x, want 79 03 05 07 04 71 08 and 8 bytes", resp)
-	}
-	if resp, err := conn.Transmit([]byte{0x00, 0xa1, 0x00, 0x00, 0x00}); !errors.Is(err, ErrNotModeled) {
-		t.Errorf("OATH LIST: got % x, %v, want ErrNotModeled", resp, err)
 	}
 
 	otpTail := *Firmware543FIPS
@@ -370,48 +358,24 @@ func TestSelectApplicationFeatures(t *testing.T) {
 }
 
 // TestReadConfigSinglePage verifies the single-page READ CONFIG layout: pages
-// 0 to 3 return the same 39-byte page (47 bytes with the NFC tags), and later
-// pages fail closed.
+// 0 to 3 return the same page of PIV-relevant fields, and later pages fail
+// closed.
 func TestReadConfigSinglePage(t *testing.T) {
-	head := []byte{
-		0x01, 0x02, 0x03, 0x3f, // USB applications supported
-		0x03, 0x02, 0x03, 0x3b, // USB applications enabled
+	want := []byte{
+		14,                                 // length of the TLVs
 		0x02, 0x04, 0x00, 0x00, 0x00, 0x01, // serial number
 		0x04, 0x01, 0x84, // form factor
 		0x05, 0x03, 0x05, 0x04, 0x03, // firmware version
-		0x06, 0x02, 0x00, 0x00, // auto-eject timeout
-		0x07, 0x01, 0x0f, // challenge-response timeout
-		0x08, 0x01, 0x00, // device flags
 	}
-	nfc := []byte{
-		0x0d, 0x02, 0x02, 0x3f, // NFC applications supported
-		0x0e, 0x02, 0x02, 0x02, // NFC applications enabled
-	}
-	tail := []byte{
-		0x0a, 0x01, 0x00, // configuration lock
-		0x0f, 0x01, 0x00, // IAP detection
-	}
-	for _, tc := range []struct {
-		rc   readConfigProfile
-		size int
-		want []byte
-	}{
-		{readConfigProfile{usbSupported: 0x033f, usbEnabled: 0x033b}, 39, slices.Concat([]byte{38}, head, tail)},
-		{readConfigProfile{usbSupported: 0x033f, usbEnabled: 0x033b, nfcSupported: 0x023f, nfcEnabled: 0x0202}, 47, slices.Concat([]byte{46}, head, nfc, tail)},
-	} {
-		fw := *Firmware543FIPS
-		fw.readConfig = &tc.rc
-		_, conn := connectCard(t, &fw)
-		transmitAll(t, conn, selectAID(aidManagement))
-		for page := range byte(4) {
-			resp := transmitAll(t, conn, []byte{0x00, insReadConfig, page, 0x00, 0x00})
-			if len(resp) != tc.size || !bytes.Equal(resp, tc.want) {
-				t.Errorf("NFC %#04x: page %d: got % x (%d bytes), want % x (%d bytes)", tc.rc.nfcSupported, page, resp, len(resp), tc.want, tc.size)
-			}
+	_, conn := connectCard(t, Firmware543FIPS)
+	transmitAll(t, conn, selectAID(aidManagement))
+	for page := range byte(4) {
+		if resp := transmitAll(t, conn, []byte{0x00, insReadConfig, page, 0x00, 0x00}); !bytes.Equal(resp, want) {
+			t.Errorf("page %d: got % x, want % x", page, resp, want)
 		}
-		if resp, err := conn.Transmit([]byte{0x00, insReadConfig, 0x04, 0x00, 0x00}); !errors.Is(err, ErrNotModeled) {
-			t.Errorf("NFC %#04x: page 4: got % x, %v, want ErrNotModeled", tc.rc.nfcSupported, resp, err)
-		}
+	}
+	if resp, err := conn.Transmit([]byte{0x00, insReadConfig, 0x04, 0x00, 0x00}); !errors.Is(err, ErrNotModeled) {
+		t.Errorf("page 4: got % x, %v, want ErrNotModeled", resp, err)
 	}
 }
 
