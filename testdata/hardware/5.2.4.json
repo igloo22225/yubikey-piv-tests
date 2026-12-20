@@ -21,7 +21,8 @@
           {
             "critical": false,
             "oid": "1.3.6.1.4.1.41482.3.3",
-            "value_bytes": 3
+            "value_bytes": 3,
+            "value_hex": "050204"
           }
         ],
         "fips_oid_present": false,
@@ -1024,10 +1025,13 @@
           "end_sw": "9000",
           "start_sw": "9000"
         },
+        "page_0.auto_eject_timeout_seconds": 0,
+        "page_0.challenge_response_timeout_seconds": 15,
         "page_0.config_lock_flag": 0,
         "page_0.device_flags": "00",
         "page_0.fips": false,
         "page_0.form_factor": 1,
+        "page_0.iap_detection_code": 0,
         "page_0.nfc_enabled": "0202",
         "page_0.nfc_supported": "023f",
         "page_0.tlvs": [
@@ -1102,10 +1106,13 @@
           "end_sw": "9000",
           "start_sw": "9000"
         },
+        "page_1.auto_eject_timeout_seconds": 0,
+        "page_1.challenge_response_timeout_seconds": 15,
         "page_1.config_lock_flag": 0,
         "page_1.device_flags": "00",
         "page_1.fips": false,
         "page_1.form_factor": 1,
+        "page_1.iap_detection_code": 0,
         "page_1.nfc_enabled": "0202",
         "page_1.nfc_supported": "023f",
         "page_1.tlvs": [
@@ -1180,10 +1187,13 @@
           "end_sw": "9000",
           "start_sw": "9000"
         },
+        "page_2.auto_eject_timeout_seconds": 0,
+        "page_2.challenge_response_timeout_seconds": 15,
         "page_2.config_lock_flag": 0,
         "page_2.device_flags": "00",
         "page_2.fips": false,
         "page_2.form_factor": 1,
+        "page_2.iap_detection_code": 0,
         "page_2.nfc_enabled": "0202",
         "page_2.nfc_supported": "023f",
         "page_2.tlvs": [
@@ -1258,10 +1268,13 @@
           "end_sw": "9000",
           "start_sw": "9000"
         },
+        "page_3.auto_eject_timeout_seconds": 0,
+        "page_3.challenge_response_timeout_seconds": 15,
         "page_3.config_lock_flag": 0,
         "page_3.device_flags": "00",
         "page_3.fips": false,
         "page_3.form_factor": 1,
+        "page_3.iap_detection_code": 0,
         "page_3.nfc_enabled": "0202",
         "page_3.nfc_supported": "023f",
         "page_3.tlvs": [
@@ -2923,7 +2936,40 @@
     },
     "E.attest_generated": {
       "facts": {
-        "device_signature_and_slot_key_verified": true
+        "device_signature_and_slot_key_verified": true,
+        "slot_9a.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "attest.1",
+          "subject_cn_category": "slot_attestation"
+        }
       },
       "observations": [
         {
@@ -3016,30 +3062,228 @@
           "source": "attestation",
           "touch_policy": 1
         },
+        "slot_82.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_82.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
         "slot_85": {
           "pin_policy": 2,
           "source": "attestation",
           "touch_policy": 1
+        },
+        "slot_85.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_85.attest.1",
+          "subject_cn_category": "slot_attestation"
         },
         "slot_9a": {
           "pin_policy": 2,
           "source": "attestation",
           "touch_policy": 1
         },
+        "slot_9a.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_9a.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
         "slot_9c": {
           "pin_policy": 3,
           "source": "attestation",
           "touch_policy": 1
+        },
+        "slot_9c.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0301"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_9c.attest.1",
+          "subject_cn_category": "slot_attestation"
         },
         "slot_9d": {
           "pin_policy": 2,
           "source": "attestation",
           "touch_policy": 1
         },
+        "slot_9d.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_9d.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
         "slot_9e": {
           "pin_policy": 1,
           "source": "attestation",
           "touch_policy": 1
+        },
+        "slot_9e.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0101"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_9e.attest.1",
+          "subject_cn_category": "slot_attestation"
         }
       },
       "observations": [
@@ -3596,6 +3840,798 @@
         "signatures_verified_after_storage": 24,
         "signatures_verified_before_storage": 24,
         "simultaneously_verified_objects": 17,
+        "slot_82.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_82.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
+        "slot_83.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_83.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
+        "slot_84.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_84.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
+        "slot_85.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_85.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
+        "slot_86.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_86.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
+        "slot_87.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_87.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
+        "slot_88.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_88.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
+        "slot_89.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_89.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
+        "slot_8a.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_8a.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
+        "slot_8b.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_8b.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
+        "slot_8c.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_8c.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
+        "slot_8d.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_8d.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
+        "slot_8e.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_8e.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
+        "slot_8f.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_8f.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
+        "slot_90.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_90.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
+        "slot_91.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_91.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
+        "slot_92.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_92.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
+        "slot_93.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_93.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
+        "slot_94.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_94.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
+        "slot_95.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_95.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
+        "slot_9a.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_9a.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
+        "slot_9c.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_9c.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
+        "slot_9d.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_9d.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
+        "slot_9e.attestation": {
+          "extensions": [
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.3",
+              "value_bytes": 3,
+              "value_hex": "050204"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.7",
+              "value_bytes": 6
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.8",
+              "value_bytes": 2,
+              "value_hex": "0201"
+            },
+            {
+              "critical": false,
+              "oid": "1.3.6.1.4.1.41482.3.9",
+              "value_bytes": 1,
+              "value_hex": "01"
+            }
+          ],
+          "not_after_year": 2052,
+          "not_before_year": 2016,
+          "serial_bytes": 16,
+          "serial_prefix_01": true,
+          "source_step": "slot_9e.attest.1",
+          "subject_cn_category": "slot_attestation"
+        },
         "slot_attestations_verified": 24,
         "test_ceiling_bytes": 63000
       },
@@ -10649,6 +11685,8 @@
     },
     "F.touch_always": {
       "facts": {
+        "physical_touches": "unknown",
+        "requested_touch_policy": "always",
         "signatures_verified": 2
       },
       "observations": [
@@ -10724,13 +11762,15 @@
         }
       ],
       "run_ids": [
-        "run-00000002"
+        "run-00000008"
       ],
       "status": "ok"
     },
     "F.touch_cached": {
       "facts": {
         "cache_wait_seconds": 20,
+        "physical_touches": "unknown",
+        "requested_touch_policy": "cached",
         "signatures_verified": 3
       },
       "observations": [
@@ -14845,6 +15885,954 @@
         }
       ],
       "status": "ok"
+    },
+    "G.fragile_delete.1": {
+      "facts": {
+        "after_a": "absent",
+        "after_b": "intact",
+        "newer_bytes": 1,
+        "operation": "delete",
+        "outcome": "clean",
+        "post_trial_reset": "succeeded",
+        "trigger_sw": "9000"
+      },
+      "run_ids": [
+        "run-00000001"
+      ],
+      "status": "ok"
+    },
+    "G.fragile_delete.1500": {
+      "facts": {
+        "after_a": "absent",
+        "after_b": "intact",
+        "newer_bytes": 1500,
+        "operation": "delete",
+        "outcome": "clean",
+        "post_trial_reset": "succeeded",
+        "trigger_sw": "9000"
+      },
+      "run_ids": [
+        "run-00000001"
+      ],
+      "status": "ok"
+    },
+    "G.fragile_delete.2250": {
+      "facts": {
+        "after_a": "absent",
+        "after_b": "intact",
+        "newer_bytes": 2250,
+        "operation": "delete",
+        "outcome": "clean",
+        "post_trial_reset": "succeeded",
+        "trigger_sw": "9000"
+      },
+      "run_ids": [
+        "run-00000001"
+      ],
+      "status": "ok"
+    },
+    "G.fragile_delete.2625": {
+      "facts": {
+        "after_a": "absent",
+        "after_b": "intact",
+        "newer_bytes": 2625,
+        "operation": "delete",
+        "outcome": "clean",
+        "post_trial_reset": "succeeded",
+        "trigger_sw": "9000"
+      },
+      "run_ids": [
+        "run-00000001"
+      ],
+      "status": "ok"
+    },
+    "G.fragile_delete.2718": {
+      "facts": {
+        "after_a": "absent",
+        "after_b": "intact",
+        "newer_bytes": 2718,
+        "operation": "delete",
+        "outcome": "clean",
+        "post_trial_reset": "succeeded",
+        "trigger_sw": "9000"
+      },
+      "run_ids": [
+        "run-00000005"
+      ],
+      "status": "ok"
+    },
+    "G.fragile_delete.2765": {
+      "facts": {
+        "after_a": "absent",
+        "after_b": "intact",
+        "newer_bytes": 2765,
+        "operation": "delete",
+        "outcome": "clean",
+        "post_trial_reset": "succeeded",
+        "trigger_sw": "9000"
+      },
+      "run_ids": [
+        "run-00000005"
+      ],
+      "status": "ok"
+    },
+    "G.fragile_delete.2788": {
+      "facts": {
+        "after_a": "absent",
+        "after_b": "intact",
+        "newer_bytes": 2788,
+        "operation": "delete",
+        "outcome": "clean",
+        "post_trial_reset": "succeeded",
+        "trigger_sw": "9000"
+      },
+      "run_ids": [
+        "run-00000005"
+      ],
+      "status": "ok"
+    },
+    "G.fragile_delete.2800": {
+      "facts": {
+        "after_a": "absent",
+        "after_b": "intact",
+        "newer_bytes": 2800,
+        "operation": "delete",
+        "outcome": "clean",
+        "post_trial_reset": "succeeded",
+        "trigger_sw": "9000"
+      },
+      "run_ids": [
+        "run-00000005"
+      ],
+      "status": "ok"
+    },
+    "G.fragile_delete.2803": {
+      "facts": {
+        "after_a": "absent",
+        "after_b": "intact",
+        "newer_bytes": 2803,
+        "operation": "delete",
+        "outcome": "clean",
+        "post_trial_reset": "succeeded",
+        "trigger_sw": "9000"
+      },
+      "run_ids": [
+        "run-00000005"
+      ],
+      "status": "ok"
+    },
+    "G.fragile_delete.2804": {
+      "facts": {
+        "after_a": "absent",
+        "after_b": "intact",
+        "newer_bytes": 2804,
+        "operation": "delete",
+        "outcome": "clean",
+        "post_trial_reset": "succeeded",
+        "trigger_sw": "9000"
+      },
+      "run_ids": [
+        "run-00000005"
+      ],
+      "status": "ok"
+    },
+    "G.fragile_delete.2805": {
+      "facts": {
+        "after_a": "absent",
+        "after_b": "intact",
+        "newer_bytes": 2805,
+        "operation": "delete",
+        "outcome": "clean",
+        "post_trial_reset": "succeeded",
+        "trigger_sw": "9000"
+      },
+      "run_ids": [
+        "run-00000005"
+      ],
+      "status": "ok"
+    },
+    "G.fragile_delete.2806": {
+      "facts": {
+        "after_a": "absent",
+        "after_b": "intact",
+        "evidence_basis": "fresh_serial_verified_a_absent_b_intact",
+        "measurement": "delete_acknowledgement_not_received",
+        "newer_bytes": 2806,
+        "old_version_kind": "pcsc",
+        "old_version_pcsc_code": 2148532247,
+        "operation": "delete",
+        "outcome": "response_lost",
+        "post_trial_reset": "succeeded",
+        "recovery": "during_polling",
+        "recovery_calls": [
+          {
+            "end_ms": 5,
+            "event": "reader_present",
+            "start_ms": 0
+          },
+          {
+            "end_ms": 11,
+            "event": "trigger",
+            "pcsc_code": 2148532246,
+            "start_ms": 5
+          },
+          {
+            "end_ms": 34,
+            "event": "reader_present",
+            "start_ms": 29
+          },
+          {
+            "end_ms": 2264,
+            "event": "old_version",
+            "pcsc_code": 2148532247,
+            "start_ms": 34
+          },
+          {
+            "end_ms": 2293,
+            "event": "close_old",
+            "start_ms": 2292
+          },
+          {
+            "end_ms": 2311,
+            "event": "reader_present",
+            "start_ms": 2307
+          },
+          {
+            "end_ms": 2329,
+            "event": "fresh_serial_admitted_same_reader",
+            "start_ms": 2311
+          }
+        ],
+        "timing_reference": "pre_trigger_reader_sample_start",
+        "trigger_kind": "pcsc",
+        "trigger_pcsc_code": 2148532246
+      },
+      "run_ids": [
+        "run-00000005"
+      ],
+      "status": "response_lost"
+    },
+    "G.fragile_delete.2812": {
+      "facts": {
+        "after_a": "absent",
+        "after_b": "intact",
+        "evidence_basis": "fresh_serial_verified_a_absent_b_intact",
+        "measurement": "delete_acknowledgement_not_received",
+        "newer_bytes": 2812,
+        "old_version_kind": "pcsc",
+        "old_version_pcsc_code": 2148532246,
+        "operation": "delete",
+        "outcome": "response_lost",
+        "post_trial_reset": "succeeded_on_resume",
+        "recovery": "during_polling",
+        "recovery_calls": [
+          {
+            "end_ms": 3,
+            "event": "reader_present",
+            "start_ms": 0
+          },
+          {
+            "end_ms": 9,
+            "event": "trigger",
+            "pcsc_code": 2148532246,
+            "start_ms": 3
+          },
+          {
+            "end_ms": 28,
+            "event": "reader_present",
+            "start_ms": 25
+          },
+          {
+            "end_ms": 28,
+            "event": "old_version",
+            "pcsc_code": 2148532246,
+            "start_ms": 28
+          },
+          {
+            "end_ms": 50,
+            "event": "close_old",
+            "start_ms": 50
+          },
+          {
+            "end_ms": 70,
+            "event": "reader_present",
+            "start_ms": 67
+          },
+          {
+            "end_ms": 1790,
+            "event": "fresh_identity_attempt_failed",
+            "pcsc_code": 2148532247,
+            "start_ms": 70
+          },
+          {
+            "end_ms": 2823,
+            "event": "reader_present",
+            "start_ms": 2815
+          },
+          {
+            "end_ms": 2853,
+            "event": "fresh_serial_admitted_same_reader",
+            "start_ms": 2823
+          }
+        ],
+        "resume_a": "absent",
+        "resume_attempted": true,
+        "resume_b": "intact",
+        "timing_reference": "pre_trigger_reader_sample_start",
+        "trigger_kind": "pcsc",
+        "trigger_pcsc_code": 2148532246
+      },
+      "run_ids": [
+        "run-00000001"
+      ],
+      "status": "response_lost"
+    },
+    "G.fragile_delete.3000": {
+      "facts": {
+        "after_a": "absent",
+        "after_b": "intact",
+        "evidence_basis": "fresh_serial_verified_a_absent_b_intact",
+        "measurement": "delete_acknowledgement_not_received",
+        "newer_bytes": 3000,
+        "old_version_kind": "pcsc",
+        "old_version_pcsc_code": 2148532246,
+        "operation": "delete",
+        "outcome": "response_lost",
+        "post_trial_reset": "succeeded_on_resume",
+        "recovery": "during_polling",
+        "recovery_calls": [
+          {
+            "end_ms": 4,
+            "event": "reader_present",
+            "start_ms": 0
+          },
+          {
+            "end_ms": 10,
+            "event": "trigger",
+            "pcsc_code": 2148532246,
+            "start_ms": 4
+          },
+          {
+            "end_ms": 26,
+            "event": "reader_present",
+            "start_ms": 23
+          },
+          {
+            "end_ms": 27,
+            "event": "old_version",
+            "pcsc_code": 2148532246,
+            "start_ms": 26
+          },
+          {
+            "end_ms": 62,
+            "event": "close_old",
+            "start_ms": 62
+          },
+          {
+            "end_ms": 77,
+            "event": "reader_present",
+            "start_ms": 74
+          },
+          {
+            "end_ms": 1257,
+            "event": "fresh_serial_admitted_same_reader",
+            "start_ms": 77
+          }
+        ],
+        "resume_a": "absent",
+        "resume_attempted": true,
+        "resume_b": "intact",
+        "timing_reference": "pre_trigger_reader_sample_start",
+        "trigger_kind": "pcsc",
+        "trigger_pcsc_code": 2148532246
+      },
+      "run_ids": [
+        "run-00000004"
+      ],
+      "status": "response_lost"
+    },
+    "G.fragile_overwrite.1": {
+      "facts": {
+        "after_a": "replacement",
+        "after_b": "intact",
+        "newer_bytes": 1,
+        "operation": "overwrite",
+        "outcome": "clean",
+        "post_trial_reset": "succeeded",
+        "trigger_sw": "9000"
+      },
+      "run_ids": [
+        "run-00000007"
+      ],
+      "status": "ok"
+    },
+    "G.fragile_overwrite.1500": {
+      "facts": {
+        "after_a": "replacement",
+        "after_b": "intact",
+        "newer_bytes": 1500,
+        "operation": "overwrite",
+        "outcome": "clean",
+        "post_trial_reset": "succeeded",
+        "trigger_sw": "9000"
+      },
+      "run_ids": [
+        "run-00000007"
+      ],
+      "status": "ok"
+    },
+    "G.fragile_overwrite.2250": {
+      "facts": {
+        "after_a": "replacement",
+        "after_b": "intact",
+        "newer_bytes": 2250,
+        "operation": "overwrite",
+        "outcome": "clean",
+        "post_trial_reset": "succeeded",
+        "trigger_sw": "9000"
+      },
+      "run_ids": [
+        "run-00000007"
+      ],
+      "status": "ok"
+    },
+    "G.fragile_overwrite.2625": {
+      "facts": {
+        "after_a": "replacement",
+        "after_b": "intact",
+        "newer_bytes": 2625,
+        "operation": "overwrite",
+        "outcome": "clean",
+        "post_trial_reset": "succeeded",
+        "trigger_sw": "9000"
+      },
+      "run_ids": [
+        "run-00000007"
+      ],
+      "status": "ok"
+    },
+    "G.fragile_overwrite.2718": {
+      "facts": {
+        "after_a": "replacement",
+        "after_b": "intact",
+        "newer_bytes": 2718,
+        "operation": "overwrite",
+        "outcome": "clean",
+        "post_trial_reset": "succeeded",
+        "trigger_sw": "9000"
+      },
+      "run_ids": [
+        "run-00000007"
+      ],
+      "status": "ok"
+    },
+    "G.fragile_overwrite.2765": {
+      "facts": {
+        "after_a": "replacement",
+        "after_b": "intact",
+        "newer_bytes": 2765,
+        "operation": "overwrite",
+        "outcome": "clean",
+        "post_trial_reset": "succeeded",
+        "trigger_sw": "9000"
+      },
+      "run_ids": [
+        "run-00000007"
+      ],
+      "status": "ok"
+    },
+    "G.fragile_overwrite.2788": {
+      "facts": {
+        "after_a": "replacement",
+        "after_b": "intact",
+        "newer_bytes": 2788,
+        "operation": "overwrite",
+        "outcome": "clean",
+        "post_trial_reset": "succeeded",
+        "trigger_sw": "9000"
+      },
+      "run_ids": [
+        "run-00000007"
+      ],
+      "status": "ok"
+    },
+    "G.fragile_overwrite.2800": {
+      "facts": {
+        "after_a": "replacement",
+        "after_b": "intact",
+        "newer_bytes": 2800,
+        "operation": "overwrite",
+        "outcome": "clean",
+        "post_trial_reset": "succeeded",
+        "trigger_sw": "9000"
+      },
+      "run_ids": [
+        "run-00000007"
+      ],
+      "status": "ok"
+    },
+    "G.fragile_overwrite.2803": {
+      "facts": {
+        "after_a": "replacement",
+        "after_b": "intact",
+        "newer_bytes": 2803,
+        "operation": "overwrite",
+        "outcome": "clean",
+        "post_trial_reset": "succeeded",
+        "trigger_sw": "9000"
+      },
+      "run_ids": [
+        "run-00000007"
+      ],
+      "status": "ok"
+    },
+    "G.fragile_overwrite.2804": {
+      "facts": {
+        "after_a": "replacement",
+        "after_b": "intact",
+        "newer_bytes": 2804,
+        "operation": "overwrite",
+        "outcome": "clean",
+        "post_trial_reset": "succeeded",
+        "trigger_sw": "9000"
+      },
+      "run_ids": [
+        "run-00000007"
+      ],
+      "status": "ok"
+    },
+    "G.fragile_overwrite.2805": {
+      "facts": {
+        "after_a": "replacement",
+        "after_b": "intact",
+        "newer_bytes": 2805,
+        "operation": "overwrite",
+        "outcome": "clean",
+        "post_trial_reset": "succeeded",
+        "trigger_sw": "9000"
+      },
+      "run_ids": [
+        "run-00000007"
+      ],
+      "status": "ok"
+    },
+    "G.fragile_overwrite.2806": {
+      "facts": {
+        "after_a": "absent",
+        "after_b": "intact",
+        "evidence_basis": "old_handle_failed_first_fresh_identity_succeeded",
+        "measurement": "fixture_associated_transport_disruption",
+        "newer_bytes": 2806,
+        "old_version_kind": "pcsc",
+        "old_version_pcsc_code": 2148532246,
+        "operation": "overwrite",
+        "outcome": "crash",
+        "post_trial_reset": "succeeded",
+        "recovery": "during_polling",
+        "recovery_calls": [
+          {
+            "end_ms": 10,
+            "event": "reader_present",
+            "start_ms": 0
+          },
+          {
+            "end_ms": 17,
+            "event": "trigger",
+            "pcsc_code": 2148532246,
+            "start_ms": 10
+          },
+          {
+            "end_ms": 36,
+            "event": "reader_present",
+            "start_ms": 33
+          },
+          {
+            "end_ms": 37,
+            "event": "old_version",
+            "pcsc_code": 2148532246,
+            "start_ms": 36
+          },
+          {
+            "end_ms": 64,
+            "event": "close_old",
+            "start_ms": 64
+          },
+          {
+            "end_ms": 96,
+            "event": "reader_present",
+            "start_ms": 89
+          },
+          {
+            "end_ms": 1255,
+            "event": "fresh_serial_admitted_same_reader",
+            "start_ms": 96
+          }
+        ],
+        "timing_reference": "pre_trigger_reader_sample_start",
+        "trigger_kind": "pcsc",
+        "trigger_pcsc_code": 2148532246
+      },
+      "run_ids": [
+        "run-00000007"
+      ],
+      "status": "crash_recovered"
+    },
+    "G.fragile_overwrite.2812": {
+      "facts": {
+        "after_a": "absent",
+        "after_b": "intact",
+        "evidence_basis": "old_handle_failed_first_fresh_identity_succeeded",
+        "measurement": "fixture_associated_transport_disruption",
+        "newer_bytes": 2812,
+        "old_version_kind": "pcsc",
+        "old_version_pcsc_code": 2148532246,
+        "operation": "overwrite",
+        "outcome": "crash",
+        "post_trial_reset": "succeeded",
+        "recovery": "during_polling",
+        "recovery_calls": [
+          {
+            "end_ms": 2,
+            "event": "reader_present",
+            "start_ms": 0
+          },
+          {
+            "end_ms": 9,
+            "event": "trigger",
+            "pcsc_code": 2148532246,
+            "start_ms": 2
+          },
+          {
+            "end_ms": 30,
+            "event": "reader_present",
+            "start_ms": 27
+          },
+          {
+            "end_ms": 32,
+            "event": "old_version",
+            "pcsc_code": 2148532246,
+            "start_ms": 30
+          },
+          {
+            "end_ms": 55,
+            "event": "close_old",
+            "start_ms": 55
+          },
+          {
+            "end_ms": 69,
+            "event": "reader_present",
+            "start_ms": 67
+          },
+          {
+            "end_ms": 1228,
+            "event": "fresh_serial_admitted_same_reader",
+            "start_ms": 69
+          }
+        ],
+        "timing_reference": "pre_trigger_reader_sample_start",
+        "trigger_kind": "pcsc",
+        "trigger_pcsc_code": 2148532246
+      },
+      "run_ids": [
+        "run-00000007"
+      ],
+      "status": "crash_recovered"
+    },
+    "G.fragile_overwrite.3000": {
+      "facts": {
+        "disappearance_from_ms": 80,
+        "disappearance_to_ms": 3445,
+        "evidence_basis": "original_reader_disappeared_and_layout_verified",
+        "measurement": "fixture_associated_transport_disruption",
+        "newer_bytes": 3000,
+        "old_version_kind": "pcsc",
+        "old_version_pcsc_code": 2148532246,
+        "operation": "overwrite",
+        "outcome": "crash",
+        "post_trial_reset": "succeeded_on_resume",
+        "recovery": "on_resume",
+        "recovery_calls": [
+          {
+            "end_ms": 3,
+            "event": "reader_present",
+            "start_ms": 0
+          },
+          {
+            "end_ms": 13,
+            "event": "trigger",
+            "pcsc_code": 2148532246,
+            "start_ms": 3
+          },
+          {
+            "end_ms": 34,
+            "event": "reader_present",
+            "start_ms": 30
+          },
+          {
+            "end_ms": 34,
+            "event": "old_version",
+            "pcsc_code": 2148532246,
+            "start_ms": 34
+          },
+          {
+            "end_ms": 63,
+            "event": "close_old",
+            "start_ms": 62
+          },
+          {
+            "end_ms": 83,
+            "event": "reader_present",
+            "start_ms": 80
+          },
+          {
+            "end_ms": 2409,
+            "event": "fresh_identity_attempt_failed",
+            "pcsc_code": 2148532247,
+            "start_ms": 83
+          },
+          {
+            "end_ms": 3445,
+            "event": "reader_absent",
+            "start_ms": 3424
+          },
+          {
+            "end_ms": 3455,
+            "event": "fresh_identity_attempt_failed",
+            "pcsc_code": 2148532233,
+            "start_ms": 3445
+          },
+          {
+            "end_ms": 5489,
+            "event": "reader_absent",
+            "start_ms": 5474
+          },
+          {
+            "end_ms": 5509,
+            "event": "fresh_identity_attempt_failed",
+            "pcsc_code": 2148532233,
+            "start_ms": 5489
+          },
+          {
+            "end_ms": 9550,
+            "event": "reader_absent",
+            "start_ms": 9537
+          },
+          {
+            "end_ms": 9575,
+            "event": "fresh_identity_attempt_failed",
+            "pcsc_code": 2148532233,
+            "start_ms": 9550
+          },
+          {
+            "end_ms": 13628,
+            "event": "reader_absent",
+            "start_ms": 13604
+          },
+          {
+            "end_ms": 13652,
+            "event": "fresh_identity_attempt_failed",
+            "pcsc_code": 2148532233,
+            "start_ms": 13628
+          },
+          {
+            "end_ms": 17696,
+            "event": "reader_absent",
+            "start_ms": 17678
+          },
+          {
+            "end_ms": 17719,
+            "event": "fresh_identity_attempt_failed",
+            "pcsc_code": 2148532233,
+            "start_ms": 17696
+          },
+          {
+            "end_ms": 21743,
+            "event": "reader_absent",
+            "start_ms": 21739
+          },
+          {
+            "end_ms": 21754,
+            "event": "fresh_identity_attempt_failed",
+            "pcsc_code": 2148532233,
+            "start_ms": 21743
+          },
+          {
+            "end_ms": 25798,
+            "event": "reader_absent",
+            "start_ms": 25784
+          },
+          {
+            "end_ms": 25816,
+            "event": "fresh_identity_attempt_failed",
+            "pcsc_code": 2148532233,
+            "start_ms": 25798
+          },
+          {
+            "end_ms": 29851,
+            "event": "reader_absent",
+            "start_ms": 29832
+          },
+          {
+            "end_ms": 29862,
+            "event": "fresh_identity_attempt_failed",
+            "pcsc_code": 2148532233,
+            "start_ms": 29851
+          },
+          {
+            "end_ms": 33899,
+            "event": "reader_absent",
+            "start_ms": 33876
+          },
+          {
+            "end_ms": 33928,
+            "event": "fresh_identity_attempt_failed",
+            "pcsc_code": 2148532233,
+            "start_ms": 33899
+          },
+          {
+            "end_ms": 37964,
+            "event": "reader_absent",
+            "start_ms": 37953
+          },
+          {
+            "end_ms": 37982,
+            "event": "fresh_identity_attempt_failed",
+            "pcsc_code": 2148532233,
+            "start_ms": 37964
+          },
+          {
+            "end_ms": 42025,
+            "event": "reader_absent",
+            "start_ms": 42014
+          },
+          {
+            "end_ms": 42047,
+            "event": "fresh_identity_attempt_failed",
+            "pcsc_code": 2148532233,
+            "start_ms": 42025
+          },
+          {
+            "end_ms": 46086,
+            "event": "reader_absent",
+            "start_ms": 46070
+          },
+          {
+            "end_ms": 46107,
+            "event": "fresh_identity_attempt_failed",
+            "pcsc_code": 2148532233,
+            "start_ms": 46086
+          },
+          {
+            "end_ms": 50138,
+            "event": "reader_absent",
+            "start_ms": 50122
+          },
+          {
+            "end_ms": 50152,
+            "event": "fresh_identity_attempt_failed",
+            "pcsc_code": 2148532233,
+            "start_ms": 50138
+          },
+          {
+            "end_ms": 54196,
+            "event": "reader_absent",
+            "start_ms": 54174
+          },
+          {
+            "end_ms": 54215,
+            "event": "fresh_identity_attempt_failed",
+            "pcsc_code": 2148532233,
+            "start_ms": 54196
+          },
+          {
+            "end_ms": 58247,
+            "event": "reader_absent",
+            "start_ms": 58236
+          },
+          {
+            "end_ms": 58258,
+            "event": "fresh_identity_attempt_failed",
+            "pcsc_code": 2148532233,
+            "start_ms": 58247
+          },
+          {
+            "end_ms": 62308,
+            "event": "reader_absent",
+            "start_ms": 62294
+          },
+          {
+            "end_ms": 62319,
+            "event": "fresh_identity_attempt_failed",
+            "pcsc_code": 2148532233,
+            "start_ms": 62308
+          },
+          {
+            "end_ms": 66356,
+            "event": "reader_absent",
+            "start_ms": 66344
+          },
+          {
+            "end_ms": 66374,
+            "event": "fresh_identity_attempt_failed",
+            "pcsc_code": 2148532233,
+            "start_ms": 66356
+          },
+          {
+            "end_ms": 70399,
+            "event": "reader_absent",
+            "start_ms": 70394
+          },
+          {
+            "end_ms": 70409,
+            "event": "fresh_identity_attempt_failed",
+            "pcsc_code": 2148532233,
+            "start_ms": 70399
+          },
+          {
+            "end_ms": 74440,
+            "event": "reader_absent",
+            "start_ms": 74426
+          },
+          {
+            "end_ms": 74455,
+            "event": "fresh_identity_attempt_failed",
+            "pcsc_code": 2148532233,
+            "start_ms": 74440
+          },
+          {
+            "end_ms": 78498,
+            "event": "reader_absent",
+            "start_ms": 78487
+          },
+          {
+            "end_ms": 78515,
+            "event": "fresh_identity_attempt_failed",
+            "pcsc_code": 2148532233,
+            "start_ms": 78498
+          },
+          {
+            "end_ms": 82545,
+            "event": "reader_absent",
+            "start_ms": 82537
+          },
+          {
+            "end_ms": 82558,
+            "event": "fresh_identity_attempt_failed",
+            "pcsc_code": 2148532233,
+            "start_ms": 82545
+          }
+        ],
+        "resume_a": "absent",
+        "resume_attempted": true,
+        "resume_b": "intact",
+        "timing_reference": "pre_trigger_reader_sample_start",
+        "trigger_kind": "pcsc",
+        "trigger_pcsc_code": 2148532246
+      },
+      "run_ids": [
+        "run-00000007"
+      ],
+      "status": "crash_recovered"
     },
     "G.object_lifecycle": {
       "facts": {
@@ -22603,10 +24591,1515 @@
         }
       ],
       "status": "ok"
+    },
+    "P.credential_rules": {
+      "facts": {
+        "cred.pin.default_pin_six.accepted": true,
+        "cred.pin.default_puk_eight.accepted": true,
+        "cred.pin.ordinary_eight.accepted": true,
+        "cred.pin.ordinary_six.accepted": true,
+        "cred.pin.repeated_eight.accepted": true,
+        "cred.puk.default_pin_six.accepted": true,
+        "cred.puk.default_puk_eight.accepted": true,
+        "cred.puk.ordinary_eight.accepted": true,
+        "cred.puk.ordinary_six.accepted": true,
+        "cred.puk.repeated_eight.accepted": true
+      },
+      "observations": [
+        {
+          "response_bytes": 0,
+          "step": "cred.pin.setup",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "cred.pin.ordinary_eight",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "cred.pin.ordinary_eight.prove",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "cred.pin.ordinary_six",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "cred.pin.ordinary_six.prove",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "cred.pin.repeated_eight",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "cred.pin.repeated_eight.prove",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "cred.pin.default_puk_eight",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "cred.pin.default_puk_eight.prove",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "cred.pin.default_pin_six",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "cred.pin.default_pin_six.prove",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "cred.puk.setup",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "cred.puk.ordinary_eight",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "cred.puk.ordinary_eight.prove",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "cred.puk.ordinary_six",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "cred.puk.ordinary_six.prove",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "cred.puk.repeated_eight",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "cred.puk.repeated_eight.prove",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "cred.puk.default_puk_eight",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "cred.puk.default_puk_eight.prove",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "cred.puk.default_pin_six",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "cred.puk.default_pin_six.prove",
+          "sw": "9000"
+        }
+      ],
+      "run_ids": [
+        "run-00000006"
+      ],
+      "status": "ok"
+    },
+    "P.explicit_never": {
+      "facts": {
+        "control.effective_policy": "0201",
+        "control.generate_sw": "9000",
+        "control.policy_source": "attestation",
+        "explicit_never.effective_policy": "0101",
+        "explicit_never.generate_sw": "9000",
+        "explicit_never.policy_source": "attestation"
+      },
+      "observations": [
+        {
+          "response_bytes": 0,
+          "step": "change_pin.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "change_puk.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "rotation.algorithm.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 0,
+          "step": "rotation.mutual.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 12,
+          "step": "rotation.mutual.2",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 12,
+          "step": "rotation.mutual.3",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "rotation.set_key.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "control.mutual.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 12,
+          "step": "control.mutual.2",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 12,
+          "step": "control.mutual.3",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 70,
+          "step": "control.generate.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "control.metadata.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 256,
+          "step": "control.attest.1",
+          "sw": "6100"
+        },
+        {
+          "response_bytes": 256,
+          "step": "control.attest.2",
+          "sw": "6159"
+        },
+        {
+          "response_bytes": 89,
+          "step": "control.attest.3",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "explicit_never.mutual.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 12,
+          "step": "explicit_never.mutual.2",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 12,
+          "step": "explicit_never.mutual.3",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 70,
+          "step": "explicit_never.generate.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "explicit_never.metadata.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 256,
+          "step": "explicit_never.attest.1",
+          "sw": "6100"
+        },
+        {
+          "response_bytes": 256,
+          "step": "explicit_never.attest.2",
+          "sw": "6159"
+        },
+        {
+          "response_bytes": 89,
+          "step": "explicit_never.attest.3",
+          "sw": "9000"
+        }
+      ],
+      "run_ids": [
+        "run-00000006"
+      ],
+      "status": "ok"
+    },
+    "P.failed_select": {
+      "facts": {
+        "version_available_after_failed_select": true
+      },
+      "observations": [
+        {
+          "response_bytes": 3,
+          "step": "version_control.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "select_absent.1",
+          "sw": "6a82"
+        },
+        {
+          "response_bytes": 3,
+          "step": "version_after_absent.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 19,
+          "step": "restore_piv.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 3,
+          "step": "restored_version.1",
+          "sw": "9000"
+        }
+      ],
+      "run_ids": [
+        "run-00000006"
+      ],
+      "status": "ok"
+    },
+    "P.logout": {
+      "facts": {
+        "logout_sw": "9000",
+        "pin_retries_after": 3,
+        "pin_retries_before": 3,
+        "pin_state_after": "not_verified",
+        "pin_state_before": "verified"
+      },
+      "observations": [
+        {
+          "response_bytes": 3,
+          "step": "version_control.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "initial_retries.1",
+          "sw": "63c3"
+        },
+        {
+          "response_bytes": 0,
+          "step": "change_pin.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "verify_control.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_before.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "logout.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_after.1",
+          "sw": "63c3"
+        }
+      ],
+      "run_ids": [
+        "run-00000006"
+      ],
+      "status": "ok"
+    },
+    "P.pin_always_intervening": {
+      "facts": {
+        "always_key.effective_policy": "0301",
+        "always_key.generate_sw": "9000",
+        "always_key.policy_source": "attestation",
+        "immediate_signature_verified": true,
+        "pin_state_after_immediate_sign": "verified",
+        "pin_state_after_intervening_sign": "verified",
+        "signature_verified_after_get_version": false
+      },
+      "observations": [
+        {
+          "response_bytes": 0,
+          "step": "change_pin.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "change_puk.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "rotation.algorithm.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 0,
+          "step": "rotation.mutual.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 12,
+          "step": "rotation.mutual.2",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 12,
+          "step": "rotation.mutual.3",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "rotation.set_key.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "always_key.mutual.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 12,
+          "step": "always_key.mutual.2",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 12,
+          "step": "always_key.mutual.3",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 70,
+          "step": "always_key.generate.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "always_key.metadata.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 256,
+          "step": "always_key.attest.1",
+          "sw": "6100"
+        },
+        {
+          "response_bytes": 256,
+          "step": "always_key.attest.2",
+          "sw": "6159"
+        },
+        {
+          "response_bytes": 89,
+          "step": "always_key.attest.3",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 3,
+          "step": "version_control.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "verify_immediate.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 75,
+          "step": "sign_immediate.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_after_immediate_sign.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "verify_intervening.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 3,
+          "step": "intervening_get_version.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "sign_intervening.1",
+          "sw": "6982"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_after_intervening_sign.1",
+          "sw": "9000"
+        }
+      ],
+      "run_ids": [
+        "run-00000006"
+      ],
+      "status": "ok"
+    },
+    "P.protected_object": {
+      "facts": {
+        "all_changed.after_read": "marker_match",
+        "all_changed.after_read_sw": "9000",
+        "all_changed.before_read": "security_status",
+        "all_changed.before_read_sw": "6982",
+        "all_changed.pin_state_after": "verified",
+        "all_changed.pin_state_before": "not_verified",
+        "factory.after_read": "marker_match",
+        "factory.after_read_sw": "9000",
+        "factory.before_read": "security_status",
+        "factory.before_read_sw": "6982",
+        "factory.pin_state_after": "verified",
+        "factory.pin_state_before": "not_verified",
+        "factory.write_sw": "9000",
+        "pin_changed.after_read": "marker_match",
+        "pin_changed.after_read_sw": "9000",
+        "pin_changed.before_read": "security_status",
+        "pin_changed.before_read_sw": "6982",
+        "pin_changed.pin_state_after": "verified",
+        "pin_changed.pin_state_before": "not_verified",
+        "pin_puk_changed.after_read": "marker_match",
+        "pin_puk_changed.after_read_sw": "9000",
+        "pin_puk_changed.before_read": "security_status",
+        "pin_puk_changed.before_read_sw": "6982",
+        "pin_puk_changed.pin_state_after": "verified",
+        "pin_puk_changed.pin_state_before": "not_verified",
+        "protected_object_gate": "complete",
+        "seeded_at": "factory"
+      },
+      "observations": [
+        {
+          "response_bytes": 3,
+          "step": "version_control.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "factory.write_mutual.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 12,
+          "step": "factory.write_mutual.2",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 12,
+          "step": "factory.write_mutual.3",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "factory.write.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "factory.logout.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "factory.pin_after_logout.1",
+          "sw": "63c3"
+        },
+        {
+          "response_bytes": 0,
+          "step": "factory.read_mutual.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 12,
+          "step": "factory.read_mutual.2",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 12,
+          "step": "factory.read_mutual.3",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 20,
+          "step": "factory.public_read.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "factory.pin_before.1",
+          "sw": "63c3"
+        },
+        {
+          "response_bytes": 0,
+          "step": "factory.before_read.1",
+          "sw": "6982"
+        },
+        {
+          "response_bytes": 0,
+          "step": "factory.verify.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "factory.pin_after.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 14,
+          "step": "factory.after_read.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "change_pin.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_changed.logout.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_changed.pin_after_logout.1",
+          "sw": "63c3"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_changed.read_mutual.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 12,
+          "step": "pin_changed.read_mutual.2",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 12,
+          "step": "pin_changed.read_mutual.3",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 20,
+          "step": "pin_changed.public_read.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_changed.pin_before.1",
+          "sw": "63c3"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_changed.before_read.1",
+          "sw": "6982"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_changed.verify.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_changed.pin_after.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 14,
+          "step": "pin_changed.after_read.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "change_puk.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_puk_changed.logout.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_puk_changed.pin_after_logout.1",
+          "sw": "63c3"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_puk_changed.read_mutual.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 12,
+          "step": "pin_puk_changed.read_mutual.2",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 12,
+          "step": "pin_puk_changed.read_mutual.3",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 20,
+          "step": "pin_puk_changed.public_read.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_puk_changed.pin_before.1",
+          "sw": "63c3"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_puk_changed.before_read.1",
+          "sw": "6982"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_puk_changed.verify.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_puk_changed.pin_after.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 14,
+          "step": "pin_puk_changed.after_read.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "rotation.algorithm.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 0,
+          "step": "rotation.mutual.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 12,
+          "step": "rotation.mutual.2",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 12,
+          "step": "rotation.mutual.3",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "rotation.set_key.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "all_changed.logout.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "all_changed.pin_after_logout.1",
+          "sw": "63c3"
+        },
+        {
+          "response_bytes": 0,
+          "step": "all_changed.read_mutual.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 12,
+          "step": "all_changed.read_mutual.2",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 12,
+          "step": "all_changed.read_mutual.3",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 20,
+          "step": "all_changed.public_read.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "all_changed.pin_before.1",
+          "sw": "63c3"
+        },
+        {
+          "response_bytes": 0,
+          "step": "all_changed.before_read.1",
+          "sw": "6982"
+        },
+        {
+          "response_bytes": 0,
+          "step": "all_changed.verify.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "all_changed.pin_after.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 14,
+          "step": "all_changed.after_read.1",
+          "sw": "9000"
+        }
+      ],
+      "run_ids": [
+        "run-00000002"
+      ],
+      "status": "ok"
+    },
+    "P.provisioning": {
+      "facts": {
+        "all_changed.generate_sw": "9000",
+        "all_changed.protected_read_sw": "6a82",
+        "factory.generate_sw": "9000",
+        "factory.protected_read_sw": "6a82",
+        "generation_transition": "accepted_at_all_stages",
+        "pin_changed.generate_sw": "9000",
+        "pin_changed.protected_read_sw": "6a82",
+        "pin_puk_changed.generate_sw": "9000",
+        "pin_puk_changed.protected_read_sw": "6a82",
+        "protected_read_transition": "not_established"
+      },
+      "observations": [
+        {
+          "response_bytes": 0,
+          "step": "factory.read_mutual.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 12,
+          "step": "factory.read_mutual.2",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 12,
+          "step": "factory.read_mutual.3",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 20,
+          "step": "factory.public_read.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "factory.verify.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "factory.protected_read.1",
+          "sw": "6a82"
+        },
+        {
+          "response_bytes": 0,
+          "step": "factory.mutual.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 12,
+          "step": "factory.mutual.2",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 12,
+          "step": "factory.mutual.3",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 70,
+          "step": "factory.generate.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "change_pin.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_changed.read_mutual.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 12,
+          "step": "pin_changed.read_mutual.2",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 12,
+          "step": "pin_changed.read_mutual.3",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 20,
+          "step": "pin_changed.public_read.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_changed.verify.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_changed.protected_read.1",
+          "sw": "6a82"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_changed.mutual.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 12,
+          "step": "pin_changed.mutual.2",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 12,
+          "step": "pin_changed.mutual.3",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 70,
+          "step": "pin_changed.generate.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "change_puk.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_puk_changed.read_mutual.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 12,
+          "step": "pin_puk_changed.read_mutual.2",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 12,
+          "step": "pin_puk_changed.read_mutual.3",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 20,
+          "step": "pin_puk_changed.public_read.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_puk_changed.verify.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_puk_changed.protected_read.1",
+          "sw": "6a82"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_puk_changed.mutual.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 12,
+          "step": "pin_puk_changed.mutual.2",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 12,
+          "step": "pin_puk_changed.mutual.3",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 70,
+          "step": "pin_puk_changed.generate.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "rotation.algorithm.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 0,
+          "step": "rotation.mutual.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 12,
+          "step": "rotation.mutual.2",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 12,
+          "step": "rotation.mutual.3",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "rotation.set_key.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "all_changed.read_mutual.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 12,
+          "step": "all_changed.read_mutual.2",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 12,
+          "step": "all_changed.read_mutual.3",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 20,
+          "step": "all_changed.public_read.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "all_changed.verify.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "all_changed.protected_read.1",
+          "sw": "6a82"
+        },
+        {
+          "response_bytes": 0,
+          "step": "all_changed.mutual.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 12,
+          "step": "all_changed.mutual.2",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 12,
+          "step": "all_changed.mutual.3",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 70,
+          "step": "all_changed.generate.1",
+          "sw": "9000"
+        }
+      ],
+      "run_ids": [
+        "run-00000006"
+      ],
+      "status": "ok"
+    },
+    "P.reselect": {
+      "facts": {
+        "management_put_after_reselect": true,
+        "management_put_control": true,
+        "pin_state_after": "verified",
+        "pin_state_before": "verified"
+      },
+      "observations": [
+        {
+          "response_bytes": 3,
+          "step": "version_control.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "change_pin.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "scratch_absent.1",
+          "sw": "6a82"
+        },
+        {
+          "response_bytes": 0,
+          "step": "unauthorized_put.1",
+          "sw": "6982"
+        },
+        {
+          "response_bytes": 0,
+          "step": "management_before.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 12,
+          "step": "management_before.2",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 12,
+          "step": "management_before.3",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "verify_before.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_before.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "put_before.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 3,
+          "step": "read_before.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "management_after.1",
+          "sw": "6d00"
+        },
+        {
+          "response_bytes": 12,
+          "step": "management_after.2",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 12,
+          "step": "management_after.3",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "verify_after.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 19,
+          "step": "reselect_piv.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_after.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "put_after.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 3,
+          "step": "read_after.1",
+          "sw": "9000"
+        }
+      ],
+      "run_ids": [
+        "run-00000006"
+      ],
+      "status": "ok"
+    },
+    "P.reset_both": {
+      "facts": {
+        "reset.accepted": true,
+        "reset.pin.after": "factory",
+        "reset.pin.blocked_before": true,
+        "reset.puk.after": "factory",
+        "reset.puk.blocked_before": true
+      },
+      "observations": [
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.setup",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.ready",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.block.1",
+          "sw": "63c2"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.block.2",
+          "sw": "63c1"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.block.3",
+          "sw": "6983"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.puk.setup",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.puk.ready",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.puk.block.1",
+          "sw": "63c2"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.puk.block.2",
+          "sw": "63c1"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.puk.block.3",
+          "sw": "6983"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.before_status",
+          "sw": "6983"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.measured",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.after_status",
+          "sw": "63c3"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.check_factory",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.puk.check_factory",
+          "sw": "9000"
+        }
+      ],
+      "run_ids": [
+        "run-00000006"
+      ],
+      "status": "ok"
+    },
+    "P.reset_neither": {
+      "facts": {
+        "reset.accepted": false,
+        "reset.pin.after": "retained",
+        "reset.pin.blocked_before": false,
+        "reset.puk.after": "retained",
+        "reset.puk.blocked_before": false
+      },
+      "observations": [
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.setup",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.ready",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.puk.setup",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.puk.ready",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.before_status",
+          "sw": "63c3"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.measured",
+          "sw": "6985"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.after_status",
+          "sw": "63c3"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.check_retained",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.puk.check_retained",
+          "sw": "9000"
+        }
+      ],
+      "run_ids": [
+        "run-00000006"
+      ],
+      "status": "ok"
+    },
+    "P.reset_pin": {
+      "facts": {
+        "reset.accepted": false,
+        "reset.pin.after": "blocked_response",
+        "reset.pin.blocked_before": true,
+        "reset.puk.after": "retained",
+        "reset.puk.blocked_before": false
+      },
+      "observations": [
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.setup",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.ready",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.block.1",
+          "sw": "63c2"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.block.2",
+          "sw": "63c1"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.block.3",
+          "sw": "6983"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.puk.setup",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.puk.ready",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.before_status",
+          "sw": "6983"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.measured",
+          "sw": "6985"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.after_status",
+          "sw": "6983"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.puk.check_retained",
+          "sw": "9000"
+        }
+      ],
+      "run_ids": [
+        "run-00000006"
+      ],
+      "status": "ok"
+    },
+    "P.reset_puk": {
+      "facts": {
+        "reset.accepted": false,
+        "reset.pin.after": "retained",
+        "reset.pin.blocked_before": false,
+        "reset.puk.after": "blocked_response",
+        "reset.puk.blocked_before": true
+      },
+      "observations": [
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.setup",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.ready",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.puk.setup",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.puk.ready",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.puk.block.1",
+          "sw": "63c2"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.puk.block.2",
+          "sw": "63c1"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.puk.block.3",
+          "sw": "6983"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.before_status",
+          "sw": "63c3"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.measured",
+          "sw": "6985"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.after_status",
+          "sw": "63c3"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.pin.check_retained",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "reset.puk.check_retained",
+          "sw": "6983"
+        }
+      ],
+      "run_ids": [
+        "run-00000006"
+      ],
+      "status": "ok"
+    },
+    "P.wrong_pin": {
+      "facts": {
+        "pin_retries_after": 2,
+        "pin_retries_before": 3,
+        "pin_state_after": "verified",
+        "pin_state_before": "verified",
+        "wrong_pin_sw": "63c2"
+      },
+      "observations": [
+        {
+          "response_bytes": 3,
+          "step": "version_control.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "initial_retries.1",
+          "sw": "63c3"
+        },
+        {
+          "response_bytes": 0,
+          "step": "change_pin.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "verify_control.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_before.1",
+          "sw": "9000"
+        },
+        {
+          "response_bytes": 0,
+          "step": "wrong_pin.1",
+          "sw": "63c2"
+        },
+        {
+          "response_bytes": 0,
+          "step": "pin_after.1",
+          "sw": "9000"
+        }
+      ],
+      "run_ids": [
+        "run-00000006"
+      ],
+      "status": "ok"
     }
   },
   "redacted": true,
-  "run_id": "run-00000001",
+  "run_id": "run-00000003",
   "runs": {
     "run-00000001": {
       "arch": "arm64",
@@ -22617,6 +26110,54 @@
       "stack_version": "pcsc-lite (headers 2.3.3)"
     },
     "run-00000002": {
+      "arch": "arm64",
+      "backend": "pcsc",
+      "go_version": "go1.27.5",
+      "os": "linux",
+      "protocol": "T=1",
+      "stack_version": "pcsc-lite (headers 2.3.3)"
+    },
+    "run-00000003": {
+      "arch": "arm64",
+      "backend": "pcsc",
+      "go_version": "go1.27.5",
+      "os": "linux",
+      "protocol": "T=1",
+      "stack_version": "pcsc-lite (headers 2.3.3)"
+    },
+    "run-00000004": {
+      "arch": "arm64",
+      "backend": "pcsc",
+      "go_version": "go1.27.5",
+      "os": "linux",
+      "protocol": "T=1",
+      "stack_version": "pcsc-lite (headers 2.3.3)"
+    },
+    "run-00000005": {
+      "arch": "arm64",
+      "backend": "pcsc",
+      "go_version": "go1.27.5",
+      "os": "linux",
+      "protocol": "T=1",
+      "stack_version": "pcsc-lite (headers 2.3.3)"
+    },
+    "run-00000006": {
+      "arch": "arm64",
+      "backend": "pcsc",
+      "go_version": "go1.27.5",
+      "os": "linux",
+      "protocol": "T=1",
+      "stack_version": "pcsc-lite (headers 2.3.3)"
+    },
+    "run-00000007": {
+      "arch": "arm64",
+      "backend": "pcsc",
+      "go_version": "go1.27.5",
+      "os": "linux",
+      "protocol": "T=1",
+      "stack_version": "pcsc-lite (headers 2.3.3)"
+    },
+    "run-00000008": {
       "arch": "arm64",
       "backend": "pcsc",
       "go_version": "go1.27.5",
